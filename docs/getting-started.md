@@ -39,7 +39,11 @@ The REPL supports multi-line blocks (`if`, `repeat`, `while`, `for`, `function`,
 | Command | Description |
 |---|---|
 | `jav.py` | Start interactive REPL |
-| `jav.py run <file.jav> [--sandbox <dir>] [--debug]` | Execute a JAV script |
+| `jav.py run <file.jav> [--engine interpreter\|vm] [--sandbox <dir>] [--debug]` | Execute a JAV script (default: `interpreter`) |
+| `jav.py run <file.jbc> [--sandbox <dir>] [--debug]` | Verify and execute compiled `.jbc` bytecode on the VM |
+| `jav.py compile <file.jav> [--output <out.jbc>]` | Compile JAV source into verified `.jbc` bytecode |
+| `jav.py disassemble <file.jbc\|file.jav>` | Print readable bytecode instructions |
+| `jav.py verify <file.jbc>` | Check `.jbc` checksum, schema, and bytecode safety |
 | `jav.py check <file.jav> [--debug]` | Parse and validate syntax without executing |
 | `jav.py tokens <file.jav>` | Print the token stream from the lexer |
 | `jav.py ast <file.jav>` | Print the parsed AST |

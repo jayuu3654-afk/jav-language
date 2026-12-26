@@ -25,3 +25,6 @@ Thumbs.db
 
 # Generated example output
 examples/output/
+
+# Compiled bytecode artifacts
+*.jbc

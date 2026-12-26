@@ -110,7 +110,7 @@ def value_matches_type(value: Any, expected_type: str) -> bool:
     if canonical == "dict":
         return isinstance(value, dict)
     if canonical == "function":
-        return isinstance(value, (JavFunction, JavNativeFunction))
+        return isinstance(value, (JavFunction, JavNativeFunction)) or type(value).__name__ == "JavClosure"
     if canonical == "module":
         return isinstance(value, JavModule)
     return False

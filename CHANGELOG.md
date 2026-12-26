@@ -2,6 +2,27 @@
 
 All notable changes to the JAV programming language are documented here.
 
+## [0.4.0] - 2026-12-26
+
+### Added
+- **Architecture & Language Specs**: Added `JAV_LANGUAGE_SPECIFICATION.md`, `JAV_LONG_TERM_ARCHITECTURE.md`, and `docs/bytecode-design.md`.
+- **Bytecode Compiler (`bytecode/`)**:
+  - Independent stack-based `JBC v1` instruction set (`OpCode` enum, source locations, opcode docs).
+  - AST-to-bytecode compiler supporting variables, expressions, short-circuit `and`/`or`, `if`/`else if`/`else`, `repeat`/`while`/`for each`, `stop`/`skip` (incl. inside `try`), functions, recursion, closures, lists, dicts, optional type annotations, module imports, `try`/`catch`/`fail`, `expect`, and skipping `test` blocks on run.
+  - Constant pool with `bool`/`int` distinction, human-readable disassembler, and static bytecode verifier (opcode, operand, constant index, jump bounds, function metadata, stack-depth worklist, and `POP_TRY` balance).
+  - Safe `.jbc` binary serializer (`JAVB` magic, uint16 version, uint32 flags, SHA-256 integrity checksum, uint32 length, strict JSON payload — zero `pickle`).
+- **Virtual Machine (`vm/`)**:
+  - Separate stack-based VM with explicit operand stack, call frames, lexical scopes, closures, exception handler unwinding, readable call-stack traces, stdlib bridge, and local package imports.
+- **CLI Commands**: `compile`, `run --engine <interpreter|vm>`, `run <file.jbc>`, `disassemble`, `verify`.
+- **Differential Tests & Benchmarks**: Added `tests/test_bytecode_vm.py`, `tests/test_differential.py`, and `benchmarks/benchmark_vm.py`.
+
+### Fixed
+- Captured call-frame stack snapshot before exception unwinding in `VirtualMachine` so `last_stack_trace` preserves the full call stack (`<module>` → `outer` → `inner`).
+- Recognized VM `JavClosure` in `jav_type_name()` and `value_matches_type()` for `function` annotations.
+
+### Changed
+- Bumped version to `0.4.0`.
+
 ## [0.3.0] - 2026-12-26
 
 ### Added

@@ -171,7 +171,7 @@ def jav_type_name(value: Any) -> str:
         return "list"
     if isinstance(value, dict):
         return "dictionary"
-    if isinstance(value, (JavFunction, JavNativeFunction)):
+    if isinstance(value, (JavFunction, JavNativeFunction)) or type(value).__name__ == "JavClosure":
         return "function"
     if isinstance(value, JavModule):
         return "module"

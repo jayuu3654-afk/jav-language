@@ -10,6 +10,7 @@ import traceback
 from pathlib import Path
 
 from analyzer import analyze_path
+from bytecode import compile_file, disassemble, dump_jbc, load_jbc, verify_code_object
 from compiler import JavError, __version__
 from compiler.interpreter import Interpreter
 from compiler.lexer import Lexer
@@ -18,6 +19,7 @@ from compiler.runtime import format_value
 from formatter import format_file, format_path
 from packages import PackageManager
 from testing import run_tests
+from vm import VirtualMachine
 
 BANNER = f"""JAV Programming Language v{__version__}
 Type JAV code to run it, 'help' for commands, or 'exit' to quit."""
@@ -26,7 +28,13 @@ HELP_TEXT = f"""JAV Programming Language v{__version__}
 
 Usage:
   python jav.py                              Start the interactive REPL
-  python jav.py run <file.jav>               Run a JAV program
+  python jav.py run <file.jav>               Run a JAV program (interpreter default)
+  python jav.py run <file.jav> --engine vm   Run using the JAV Bytecode VM
+  python jav.py run <file.jbc>               Verify and execute compiled bytecode
+  python jav.py compile <file.jav> [--output <out.jbc>]
+                                             Compile JAV source to .jbc bytecode
+  python jav.py disassemble <file.jbc|.jav>  Disassemble bytecode instructions
+  python jav.py verify <file.jbc>            Verify a .jbc bytecode file
   python jav.py check <file.jav>             Check syntax without running
   python jav.py tokens <file.jav>            Print tokens produced by the lexer
   python jav.py ast <file.jav>               Print the parsed AST
@@ -45,6 +53,7 @@ Usage:
 
 Options:
   --debug                                    Show full Python traceback on errors
+  --engine <interpreter|vm>                  Select execution engine for `run`
   --sandbox <dir>                            Restrict file I/O to a specific folder
   --registry <dir>                           Local registry folder for package commands
 """
@@ -101,16 +110,56 @@ def _extract_flag_value(args: list[str], flag: str) -> tuple[str | None, list[st
     return value, remaining
 
 
-def run_file(file_path: str, *, debug: bool = False, sandbox_dir: str | None = None) -> int:
-    """Execute a JAV source file and return a process exit code."""
+def run_file(
+    file_path: str,
+    *,
+    debug: bool = False,
+    sandbox_dir: str | None = None,
+    engine: str = "interpreter",
+) -> int:
+    """Execute a `.jav` source file (interpreter or VM) or `.jbc` bytecode file."""
     try:
-        path, source = _read_source_file(file_path)
+        path = Path(file_path)
+        if not path.exists():
+            raise JavError(
+                f"File not found: {file_path}",
+                filename=file_path,
+                suggestion="Check the file path and make sure the file exists.",
+            )
+        if not path.is_file():
+            raise JavError(
+                f"Path is not a file: {file_path}",
+                filename=file_path,
+                suggestion="Provide a path to a .jav or .jbc file.",
+            )
+
         resolved_script = path.resolve()
         if sandbox_dir is not None:
             sandbox_root = Path(sandbox_dir).resolve()
         else:
             cwd = Path.cwd().resolve()
             sandbox_root = cwd if resolved_script.is_relative_to(cwd) else resolved_script.parent
+
+        # Direct `.jbc` bytecode execution always verifies and runs on the VM
+        if path.suffix == ".jbc":
+            code = load_jbc(path)
+            vm = VirtualMachine(search_paths=[resolved_script.parent], sandbox_root=sandbox_root)
+            vm.execute(code)
+            return 0
+
+        if engine not in ("interpreter", "vm"):
+            raise JavError(
+                f"Unknown execution engine: '{engine}'.",
+                filename="<cli>",
+                suggestion="Choose '--engine interpreter' or '--engine vm'.",
+            )
+
+        _, source = _read_source_file(file_path)
+        if engine == "vm":
+            vm = VirtualMachine(search_paths=[resolved_script.parent], sandbox_root=sandbox_root)
+            vm.run_source(source, filename=str(path))
+            return 0
+
         interpreter = Interpreter(
             search_paths=[resolved_script.parent],
             sandbox_root=sandbox_root,
@@ -124,6 +173,64 @@ def run_file(file_path: str, *, debug: bool = False, sandbox_dir: str | None = N
         print("\nProgram interrupted.", file=sys.stderr)
         return 130
     except Exception as err:
+        _print_error(err, debug=debug)
+        return 1
+
+
+def cmd_compile(args: list[str], *, debug: bool = False) -> int:
+    """Handle `jav compile <file.jav> [--output <out.jbc>]`."""
+    try:
+        output_arg, rest = _extract_flag_value(args, "--output")
+        if output_arg is None:
+            output_arg, rest = _extract_flag_value(rest, "-o")
+        if not rest:
+            print(
+                "Error: Missing source file path for 'compile'.\n\nSuggestion: Run like: python jav.py compile examples/hello.jav",
+                file=sys.stderr,
+            )
+            return 1
+        src_path, _ = _read_source_file(rest[0])
+        out_path = Path(output_arg) if output_arg else src_path.with_suffix(".jbc")
+        code = compile_file(src_path)
+        dump_jbc(code, out_path)
+        print(f"Compiled {src_path} -> {out_path} ({len(code.instructions)} instructions)")
+        return 0
+    except JavError as err:
+        _print_error(err, debug=debug)
+        return 1
+
+
+def cmd_disassemble(args: list[str], *, debug: bool = False) -> int:
+    """Handle `jav disassemble <file.jbc | file.jav>`."""
+    if not args:
+        print("Error: Missing file path for 'disassemble'.", file=sys.stderr)
+        return 1
+    try:
+        path = Path(args[0])
+        if path.suffix == ".jbc":
+            code = load_jbc(path)
+        else:
+            src_path, _ = _read_source_file(args[0])
+            code = compile_file(src_path)
+        print(disassemble(code))
+        return 0
+    except JavError as err:
+        _print_error(err, debug=debug)
+        return 1
+
+
+def cmd_verify(args: list[str], *, debug: bool = False) -> int:
+    """Handle `jav verify <file.jbc>`."""
+    if not args:
+        print("Error: Missing bytecode file path for 'verify'.", file=sys.stderr)
+        return 1
+    try:
+        path = Path(args[0])
+        code = load_jbc(path)
+        verify_code_object(code)
+        print(f"OK: {path} is valid verified JAV bytecode ({len(code.instructions)} instructions).")
+        return 0
+    except JavError as err:
         _print_error(err, debug=debug)
         return 1
 
@@ -378,10 +485,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         sandbox_dir, args = _extract_flag_value(args, "--sandbox")
         registry_dir_str, args = _extract_flag_value(args, "--registry")
+        engine_arg, args = _extract_flag_value(args, "--engine")
     except JavError as err:
         _print_error(err, debug=debug)
         return 1
 
+    engine = engine_arg or "interpreter"
     registry_dir = Path(registry_dir_str) if registry_dir_str else None
 
     if not args:
@@ -408,7 +517,16 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 1
-        return run_file(rest[0], debug=debug, sandbox_dir=sandbox_dir)
+        return run_file(rest[0], debug=debug, sandbox_dir=sandbox_dir, engine=engine)
+
+    if command == "compile":
+        return cmd_compile(rest, debug=debug)
+
+    if command == "disassemble":
+        return cmd_disassemble(rest, debug=debug)
+
+    if command == "verify":
+        return cmd_verify(rest, debug=debug)
 
     if command == "check":
         if not rest:
@@ -490,9 +608,9 @@ def main(argv: list[str] | None = None) -> int:
             _print_error(err, debug=debug)
             return 1
 
-    # Convenience: allow `python jav.py script.jav`
-    if command.endswith(".jav"):
-        return run_file(command, debug=debug, sandbox_dir=sandbox_dir)
+    # Convenience: allow `python jav.py script.jav` or `python jav.py script.jbc`
+    if command.endswith(".jav") or command.endswith(".jbc"):
+        return run_file(command, debug=debug, sandbox_dir=sandbox_dir, engine=engine)
 
     print(
         f"Error: Unknown command '{command}'.\n\nSuggestion: Run 'python jav.py help' to see available commands.",
