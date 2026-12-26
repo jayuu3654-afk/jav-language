@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/jav-logo.svg" alt="JAV Programming Language Logo" width="128" height="128">
+</p>
+
 # JAV Programming Language
 
 **JAV** is a simple, readable, beginner-friendly general-purpose programming language built from scratch in Python (no `eval()` or `exec()`, zero runtime dependencies).

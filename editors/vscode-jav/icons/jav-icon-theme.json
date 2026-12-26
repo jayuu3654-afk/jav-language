@@ -1,0 +1,16 @@
+{
+  "fileExtensions": {
+    "jav": "jav-file",
+    "jbc": "jav-file"
+  },
+  "languageIds": {
+    "jav": "jav-file",
+    "jav-bytecode": "jav-file"
+  },
+  "iconDefinitions": {
+    "jav-file": {
+      "iconPath": "./jav-file-icon.svg"
+    }
+  },
+  "hidesExplorerArrows": false
+}

@@ -1,0 +1,51 @@
+{
+  "name": "jav-language",
+  "displayName": "JAV Programming Language",
+  "description": "Custom icon, file association, and syntax highlighting for JAV (.jav) and JAV Bytecode (.jbc) files.",
+  "version": "0.5.0",
+  "publisher": "jav-lang",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Themes"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "jav",
+        "aliases": ["JAV", "jav"],
+        "extensions": [".jav"],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./icons/jav-file-icon.svg",
+          "dark": "./icons/jav-file-icon.svg"
+        }
+      },
+      {
+        "id": "jav-bytecode",
+        "aliases": ["JAV Bytecode", "jbc"],
+        "extensions": [".jbc"],
+        "icon": {
+          "light": "./icons/jav-file-icon.svg",
+          "dark": "./icons/jav-file-icon.svg"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "jav",
+        "scopeName": "source.jav",
+        "path": "./syntaxes/jav.tmLanguage.json"
+      }
+    ],
+    "iconThemes": [
+      {
+        "id": "jav-file-icons",
+        "label": "JAV File Icons",
+        "path": "./icons/jav-icon-theme.json"
+      }
+    ]
+  }
+}

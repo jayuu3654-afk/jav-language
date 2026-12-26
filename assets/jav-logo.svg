@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="JAV Programming Language Logo">
+  <defs>
+    <linearGradient id="jav-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#22D3EE"/>
+      <stop offset="50%" stop-color="#14B8A6"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Dark slate-navy rounded square badge -->
+  <rect x="16" y="16" width="224" height="224" rx="54" fill="#0B1220"/>
+
+  <!-- Geometric chevron 'J' matching assets/jav-logo.jpg -->
+  <path
+    d="M116 80 L132 64 L172 104 L172 156 L138 190 L98 190 L70 162 L86 146 L106 166 L130 166 L150 146 L150 112 Z"
+    fill="none"
+    stroke="url(#jav-grad)"
+    stroke-width="11"
+    stroke-linejoin="round"
+    stroke-linecap="round"
+  />
+
+  <!-- Top-right diamond spark -->
+  <polygon points="178,52 192,66 178,80 164,66" fill="#22D3EE"/>
+</svg>

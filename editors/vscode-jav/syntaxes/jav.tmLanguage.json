@@ -1,0 +1,86 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "JAV",
+  "scopeName": "source.jav",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#numbers" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#constants" },
+    { "include": "#functions" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.number-sign.jav", "match": "#.*$" },
+        { "name": "comment.line.double-slash.jav", "match": "//.*$" }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.jav",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [{ "name": "constant.character.escape.jav", "match": "\\\\." }]
+        },
+        {
+          "name": "string.quoted.single.jav",
+          "begin": "'",
+          "end": "'",
+          "patterns": [{ "name": "constant.character.escape.jav", "match": "\\\\." }]
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        { "name": "constant.numeric.jav", "match": "\\b\\d+(?:\\.\\d+)?\\b" }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.jav",
+          "match": "\\b(if|else|end|repeat|times|time|while|for|each|in|return|stop|skip|try|catch|fail|test|expect|async|await)\\b"
+        },
+        {
+          "name": "keyword.other.jav",
+          "match": "\\b(set|let|to|show|function|with|call|import|as|is|not|and|or|above|below|greater|less|equal|equals|than|at|least|most|contains|to_equal|to_not_equal|to_be|to_contain|to_be_above|to_be_below|to_be_true|to_be_false|to_be_none|to_be_nothing)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "support.type.jav",
+          "match": "\\b(text|string|number|int|decimal|float|bool|boolean|list|dict|dictionary|none|any|module)\\b"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        { "name": "constant.language.jav", "match": "\\b(true|false|nothing)\\b" }
+      ]
+    },
+    "functions": {
+      "patterns": [
+        {
+          "name": "entity.name.function.jav",
+          "match": "(?<=\\bfunction\\s)[A-Za-z_][A-Za-z0-9_]*"
+        },
+        {
+          "name": "support.function.builtin.jav",
+          "match": "\\b(ask|length|type_of|to_number|to_decimal|to_text|to_bool|range_of|append|pop_item|keys_of|values_of|has_key|abs_val|round_num|floor_num|ceil_num|sum_of|min_of|max_of|sort_list|reverse_list|upper|lower|trim|split_text|join_text|replace_text)\\b"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        { "name": "keyword.operator.jav", "match": "(->|\\*\\*|==|!=|<=|>=|[+\\-*/%<>=])" }
+      ]
+    }
+  }
+}
