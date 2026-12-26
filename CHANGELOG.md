@@ -2,6 +2,22 @@
 
 All notable changes to the JAV programming language are documented here.
 
+## [0.8.0] - 2026-12-26
+
+### Added
+- **Native Trial-Deletion Cycle GC (`native/runtime/src/jav_rt.c` — ABI v3)**: Intrusive `JavGCHeader` tracking `JavList`, `JavDict`, `JavClosure`, and `JavCell`; Bacon-Rajan 3-pass `jav_rt_gc_collect()`, `jav_rt_gc_stats()`, `jav_rt_gc_enable/disable()`, `jav_rt_gc_print_stats()`; `JAV_RT_AUTO_GC=0` / `JAV_RT_REPORT_GC_STATS=1`. Verified under ASan/LSan collecting self-cycles, mutual `dict <-> list` cycles, and 500 `closure <-> cell` cycles (1,000 objects) to `0` live while preserving externally reachable cycles.
+- **Native Exception Handling (Zero `setjmp`/`longjmp`)**: Explicit checked exception state (`jav_rt_try_push/pop`, `jav_rt_exc_{has,message,type,clear,set,rethrow}`) with `TRY_PUSH`, `TRY_POP`, `CHECK_EXC`, `EXC_TAKE`, `EXC_THROW`, `EXC_RETHROW`. Every exited scope runs deterministic ARC `RELEASE` calls; handles nested `try`/`catch`, deep multi-frame unwinding, div/mod zero, index/dict errors, `fail`, and native stdlib errors.
+- **Native Closures & Mutable Capture Cells**: `JavClosure` (`JAV_TAG_CLOSURE = 7`, `fn_ptr` at offset 48) + `JavCell` (`JAV_TAG_CELL = 8`), free-variable analysis, shared mutable cell promotion, returning closures past outer frame exit, and indirect `CALL_CLOSURE`.
+- **Native Standard Library (`native/runtime/src/jav_stdlib.c`, `native/stdlib/`)**: C11 `math` (`libm`, Python-matching decimal `round`), sandboxed POSIX `files` (`JAV_SANDBOX_ROOT`, `..` & symlink escape blocking, 16 MB limit), and pure-C11 recursive-descent `json` (`\uXXXX` UTF-8, escaping, line/col errors, circular-reference detection). Wired `import math`, `import files`, `import json` directly with zero Python fallback.
+- **SSE2 Floating-Point Register Allocation (`native/backend/register_allocation/`)**: Added `float_intervals.py` and `float_linear_scan.py` allocating non-call-crossing `f64` intervals to `%xmm8`–`%xmm15` with verifier (`verify_float_regalloc`) rejecting reserved `%xmm0`–`%xmm7`, overlaps, and call-crossing assignments; mixed GP+XMM System V AMD64 stdlib call emitter.
+- **Simple English CLI (`jav.py`, `docs/cli-guide.md`)**: Added `jav build <file.jav> [-o <exe>]` (defaults to native), `jav help <command>`, and `jav memory --native [--stats|--leaks|--gc|--gc-stats|--objects]`.
+- **Shortest-Round-Trip Float Formatting**: Updated `fmt_double` (`%.15g` verified against `strtod`, falling back to `%.17g`) matching Python for both `3.14` and `10 / 3 == 3.3333333333333335`.
+- **Tests, Benchmarks & Docs**: Added `tests/test_native_v08.py` (ASan/LSan cycle GC C harness + JAV cycles, exceptions, closures, native stdlib + sandbox + JSON, float regalloc, simple CLI), extended `benchmarks/benchmark_native.py` to 13 identical-workload benchmarks, and added `docs/native-{gc,exceptions,closures,stdlib,float-registers}.md` and `docs/cli-guide.md`.
+
+### Changed
+- Bumped version to `0.8.0` and `JAV_RT_ABI_VERSION` to `3`.
+- Updated `native/ir/basic_blocks.py` (`CHECK_EXC` successors), `native/ir/verifier.py`, `native/ir/optimizer.py`, `native/ownership/ownership_model.py`, `native/linker/linker.py` (builds `jav_rt.c` + `jav_stdlib.c`).
+
 ## [0.7.0] - 2026-12-26
 
 ### Added

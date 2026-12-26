@@ -12,10 +12,12 @@ class IRType(str, Enum):
     F64 = "f64"       # Unboxed IEEE-754 double (stored as 64-bit pattern in slots)
     BOOL = "bool"     # Unboxed boolean (0 or 1 in 64-bit slot)
     STR = "str"       # Pointer to native JavStr object
-    LIST = "list"     # Pointer to native JavList object
-    DICT = "dict"     # Pointer to native JavDict object
-    NONE = "none"     # Constant 0 representing JAV `nothing`
-    VOID = "void"     # Statement / no-return function result
+    LIST = "list"       # Pointer to native JavList object (ARC + GC-tracked)
+    DICT = "dict"       # Pointer to native JavDict object (ARC + GC-tracked)
+    CLOSURE = "closure" # Pointer to native JavClosure object (ARC + GC-tracked)
+    CELL = "cell"       # Pointer to mutable JavCell capture box (ARC + GC-tracked)
+    NONE = "none"       # Constant 0 representing JAV `nothing`
+    VOID = "void"       # Statement / no-return function result
 
     @property
     def is_numeric(self) -> bool:
@@ -23,7 +25,7 @@ class IRType(str, Enum):
 
     @property
     def is_refcounted(self) -> bool:
-        return self in (IRType.STR, IRType.LIST, IRType.DICT)
+        return self in (IRType.STR, IRType.LIST, IRType.DICT, IRType.CLOSURE, IRType.CELL)
 
     def runtime_tag(self) -> int:
         """Numeric tag matching `JAV_TAG_*` in `native/runtime/include/jav_rt.h`."""
@@ -38,6 +40,8 @@ _TAG_MAP: dict[IRType, int] = {
     IRType.STR: 4,
     IRType.LIST: 5,
     IRType.DICT: 6,
+    IRType.CLOSURE: 7,
+    IRType.CELL: 8,
     IRType.VOID: 0,
 }
 

@@ -10,6 +10,7 @@ from compiler.ast_nodes import ImportStmt, Program
 from compiler.lexer import Lexer
 from compiler.parser import Parser
 from native.diagnostics import JavNativeCompileError
+from native.stdlib import is_native_stdlib_module
 from standard_library import STDLIB_FACTORIES
 
 
@@ -22,6 +23,7 @@ class NativeModuleUnit:
     path: Path
     program: Program
     imports: list[tuple[str, NativeModuleUnit]] = field(default_factory=list)
+    stdlib_imports: list[tuple[str, str]] = field(default_factory=list)
 
 
 def resolve_local_module(
@@ -124,6 +126,10 @@ def load_module_graph(
         try:
             for stmt in program.statements:
                 if isinstance(stmt, ImportStmt):
+                    if not stmt.is_path and is_native_stdlib_module(stmt.target):
+                        alias = stmt.alias or stmt.target
+                        unit.stdlib_imports.append((alias, stmt.target))
+                        continue
                     dep_path = resolve_local_module(
                         stmt.target,
                         is_path=stmt.is_path,

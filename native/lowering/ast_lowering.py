@@ -46,6 +46,12 @@ from native.ir.types import IRType, map_annotation_to_ir
 from native.ir.values import IRSlot
 from native.modules.module_graph import NativeModuleUnit
 from native.modules.symbol_mangling import mangle_function_name
+from native.stdlib import (
+    NATIVE_STDLIB_CONSTANTS,
+    NATIVE_STDLIB_FUNCTIONS,
+    NativeStdlibFn,
+    is_native_stdlib_module,
+)
 
 
 @dataclass
@@ -75,6 +81,7 @@ class ASTLowerer:
         self._fn_sigs: dict[str, _FnSig] = {}          # ir_name -> _FnSig
         self._local_fn_map: dict[str, str] = {}        # local fn name -> ir_name (per unit)
         self._module_exports: dict[str, dict[str, str]] = {}  # alias -> {fn_name: ir_name}
+        self._stdlib_imports: dict[str, str] = {}      # alias -> stdlib module name (`math`/`files`/`json`)
         self._list_elem_types: dict[str, IRType] = {}  # var_name -> element type
         self._dict_key_types: dict[str, IRType] = {}   # var_name -> key type
         self._dict_val_types: dict[str, IRType] = {}   # var_name -> fallback val type
@@ -84,18 +91,30 @@ class ASTLowerer:
         self._slot_dict_val_type: dict[int, IRType] = {}
         self._slot_dict_key_type: dict[int, IRType] = {}
         self._slot_list_elem_type: dict[int, IRType] = {}
+        self._closure_sigs: dict[str, tuple[list[IRType], IRType]] = {}
+        self._fn_return_closure_sig: dict[str, tuple[list[IRType], IRType]] = {}
+        self._cell_vars: dict[str, tuple[IRSlot, IRType]] = {}  # var_name -> (cell_slot, inner_type)
+        self._closure_counter: int = 0
+        self._exc_targets: list[str] = []
+        self._pending_type_hint: IRType | None = None
         self._cur_fn: IRFunction | None = None
         self._cur_blk: BasicBlock | None = None
+        self._cur_fn_exc_blk: BasicBlock | None = None
         self._vars: dict[str, IRSlot] = {}
         self._loops: list[_LoopTargets] = []
 
     def lower(self, program: Program) -> IRModule:
         """Lower a single-file Program AST into an `IRModule`."""
+        stdlib_imports: list[tuple[str, str]] = []
+        for stmt in program.statements:
+            if isinstance(stmt, ImportStmt) and not stmt.is_path and is_native_stdlib_module(stmt.target):
+                stdlib_imports.append((stmt.alias or stmt.target, stmt.target))
         unit = NativeModuleUnit(
             alias=self.module_name,
             logical_name=self.module_name,
             path=None,  # type: ignore[arg-type]
             program=program,
+            stdlib_imports=stdlib_imports,
         )
         return self.lower_units(unit, [unit])
 
@@ -175,6 +194,7 @@ class ASTLowerer:
             uid = id(unit)
             self._local_fn_map = unit_local_fns[uid]
             self._module_exports = unit_imports[uid]
+            self._stdlib_imports = dict(unit.stdlib_imports)
             for fn_stmt, ir_name in unit_fn_stmts[uid]:
                 sig = self._fn_sigs[ir_name]
                 if fn_stmt.return_type is None:
@@ -189,6 +209,7 @@ class ASTLowerer:
             self.filename = str(unit.path) if unit.path else self.filename
             self._local_fn_map = unit_local_fns[uid]
             self._module_exports = unit_imports[uid]
+            self._stdlib_imports = dict(unit.stdlib_imports)
             for fn_stmt, ir_name in unit_fn_stmts[uid]:
                 self._lower_function(fn_stmt, self._fn_sigs[ir_name])
             if unit_top_stmts[uid]:
@@ -228,6 +249,7 @@ class ASTLowerer:
         self.filename = str(entry_unit.path) if entry_unit.path else self.filename
         self._local_fn_map = unit_local_fns[euid]
         self._module_exports = unit_imports[euid]
+        self._stdlib_imports = dict(entry_unit.stdlib_imports)
         for fn_stmt, ir_name in unit_fn_stmts[euid]:
             self._lower_function(fn_stmt, self._fn_sigs[ir_name])
 
@@ -271,6 +293,11 @@ class ASTLowerer:
         self._slot_dict_val_type = {}
         self._slot_dict_key_type = {}
         self._slot_list_elem_type = {}
+        self._closure_sigs = {}
+        self._cell_vars = {}
+        self._exc_targets = []
+        self._cur_fn_exc_blk = None
+        self._pending_type_hint = None
         self._loops = []
 
     # ------------------------------------------------------------------
@@ -417,6 +444,10 @@ class ASTLowerer:
                 return IRType.DICT
             if isinstance(e, ListExpr):
                 return IRType.LIST
+            if isinstance(e, MemberExpr) and isinstance(e.target, Identifier):
+                mod_name = self._stdlib_imports.get(e.target.name)
+                if mod_name and e.name in NATIVE_STDLIB_CONSTANTS.get(mod_name, {}):
+                    return NATIVE_STDLIB_CONSTANTS[mod_name][e.name][0]
             if isinstance(e, BinaryExpr):
                 if e.operator in ("==", "!=", "<", "<=", ">", ">=", "and", "or", "contains", "in", "not_in"):
                     return IRType.BOOL
@@ -440,6 +471,9 @@ class ASTLowerer:
                 if target_ir and target_ir in self._fn_sigs:
                     return self._fn_sigs[target_ir].return_type
             if isinstance(e, CallExpr) and isinstance(e.callee, MemberExpr) and isinstance(e.callee.target, Identifier):
+                mod_name = self._stdlib_imports.get(e.callee.target.name)
+                if mod_name and e.callee.name in NATIVE_STDLIB_FUNCTIONS.get(mod_name, {}):
+                    return NATIVE_STDLIB_FUNCTIONS[mod_name][e.callee.name].return_type
                 exp = self._module_exports.get(e.callee.target.name)
                 if exp and e.callee.name in exp:
                     target_ir = exp[e.callee.name]
@@ -451,7 +485,9 @@ class ASTLowerer:
 
         def _scan(body: list[Statement]) -> None:
             for s in body:
-                if isinstance(s, SetStmt) and isinstance(s.target, Identifier):
+                if isinstance(s, FunctionStmt):
+                    env[s.name] = IRType.CLOSURE
+                elif isinstance(s, SetStmt) and isinstance(s.target, Identifier):
                     t = map_annotation_to_ir(s.type_annotation) if s.type_annotation else _quick(s.value)
                     if t is not None:
                         env[s.target.name] = t
@@ -469,6 +505,9 @@ class ASTLowerer:
                     _scan(s.else_body)
                 elif isinstance(s, (RepeatStmt, WhileStmt, ForEachStmt)):
                     _scan(s.body)
+                elif isinstance(s, TryStmt):
+                    _scan(s.try_body)
+                    _scan(s.catch_body)
 
         _scan(fn_stmt.body)
         if not found:
@@ -508,15 +547,41 @@ class ASTLowerer:
             self._lower_stmt(stmt)
 
         if not self._cur_blk.is_terminated:
-            if sig.return_type == IRType.F64:
-                ret_slot = self._emit_const(IRType.F64, 0.0, line=fn_stmt.line, col=fn_stmt.column)
-            elif sig.return_type == IRType.STR:
-                ret_slot = self._emit_const(IRType.STR, "", line=fn_stmt.line, col=fn_stmt.column)
-            elif sig.return_type == IRType.BOOL:
-                ret_slot = self._emit_const(IRType.BOOL, False, line=fn_stmt.line, col=fn_stmt.column)
-            else:
-                ret_slot = self._emit_const(IRType.NONE, None, line=fn_stmt.line, col=fn_stmt.column)
+            ret_slot = self._emit_default_ret_val(sig.return_type, fn_stmt.line, fn_stmt.column)
             self._emit(IRInstr(op=IROp.RET, args=(ret_slot.index,), ir_type=sig.return_type, line=fn_stmt.line, column=fn_stmt.column))
+
+        # Finalize lazy exception-exit block (ARC automatically releases all owned locals before RET)
+        if self._cur_fn_exc_blk is not None:
+            self._cur_blk = self._cur_fn_exc_blk
+            if not self._cur_blk.is_terminated:
+                ret_slot = self._emit_default_ret_val(sig.return_type, fn_stmt.line, fn_stmt.column)
+                self._emit(IRInstr(op=IROp.RET, args=(ret_slot.index,), ir_type=sig.return_type, line=fn_stmt.line, column=fn_stmt.column))
+            self._cur_fn_exc_blk = None
+
+    def _emit_default_ret_val(self, ret_type: IRType, line: int, col: int) -> IRSlot:
+        if ret_type == IRType.F64:
+            return self._emit_const(IRType.F64, 0.0, line=line, col=col)
+        if ret_type == IRType.I64:
+            return self._emit_const(IRType.I64, 0, line=line, col=col)
+        if ret_type == IRType.STR:
+            return self._emit_const(IRType.STR, "", line=line, col=col)
+        if ret_type == IRType.BOOL:
+            return self._emit_const(IRType.BOOL, False, line=line, col=col)
+        return self._emit_const(IRType.NONE, None, line=line, col=col)
+
+    def _get_exc_target(self) -> str | None:
+        if self._exc_targets:
+            return self._exc_targets[-1]
+        if self._cur_fn is not None and not self._cur_fn.is_entry:
+            if self._cur_fn_exc_blk is None:
+                self._cur_fn_exc_blk = self._cur_fn.new_block("exc_exit")
+            return self._cur_fn_exc_blk.label
+        return None
+
+    def _emit_exc_check(self, line: int, col: int) -> None:
+        target = self._get_exc_target()
+        if target is not None:
+            self._emit(IRInstr(op=IROp.CHECK_EXC, extra=target, line=line, column=col))
 
     def _lower_stmt(self, stmt: Statement) -> None:
         line, col = stmt.line, stmt.column
@@ -531,7 +596,12 @@ class ASTLowerer:
             return
 
         if isinstance(stmt, SetStmt):
-            val_slot = self._lower_expr(stmt.value)
+            prev_hint = self._pending_type_hint
+            self._pending_type_hint = map_annotation_to_ir(stmt.type_annotation) if stmt.type_annotation else None
+            try:
+                val_slot = self._lower_expr(stmt.value)
+            finally:
+                self._pending_type_hint = prev_hint
             if isinstance(stmt.target, Identifier):
                 name = stmt.target.name
                 if stmt.type_annotation is not None:
@@ -549,6 +619,21 @@ class ASTLowerer:
                                 column=col,
                                 suggestion="Fix the assigned value type (JAV does not silently coerce annotated variables).",
                             )
+                # Mutate shared closure cell when variable is captured!
+                if name in self._cell_vars:
+                    cell_slot, inner_t = self._cell_vars[name]
+                    if inner_t == IRType.F64 and val_slot.ir_type == IRType.I64:
+                        val_slot = self._cast_to_f64(val_slot, line, col)
+                    self._emit(
+                        IRInstr(
+                            op=IROp.CELL_SET,
+                            args=(cell_slot.index, val_slot.index),
+                            arg_types=(IRType.CELL, val_slot.ir_type),
+                            line=line,
+                            column=col,
+                        )
+                    )
+                    return
                 existing = self._vars.get(name)
                 if existing is not None and existing.ir_type == val_slot.ir_type:
                     self._emit(IRInstr(op=IROp.COPY, dst=existing.index, args=(val_slot.index,), ir_type=existing.ir_type, line=line, column=col))
@@ -558,6 +643,14 @@ class ASTLowerer:
                     self._emit(IRInstr(op=IROp.COPY, dst=slot.index, args=(val_slot.index,), ir_type=slot.ir_type, line=line, column=col))
                     self._vars[name] = slot
                     target_slot = slot
+                # Propagate closure signature when assigning a returned or aliased closure
+                if val_slot.ir_type == IRType.CLOSURE:
+                    if isinstance(stmt.value, Identifier) and stmt.value.name in self._closure_sigs:
+                        self._closure_sigs[name] = self._closure_sigs[stmt.value.name]
+                    elif isinstance(stmt.value, CallExpr) and isinstance(stmt.value.callee, Identifier):
+                        tgt_ir = self._local_fn_map.get(stmt.value.callee.name)
+                        if tgt_ir and tgt_ir in self._fn_return_closure_sig:
+                            self._closure_sigs[name] = self._fn_return_closure_sig[tgt_ir]
                 if isinstance(stmt.value, ListExpr) and stmt.value.elements:
                     et = self._quick_expr_type(stmt.value.elements[0])
                     if et is not None:
@@ -861,6 +954,8 @@ class ASTLowerer:
                         line=line,
                         column=col,
                     )
+                if val.ir_type == IRType.CLOSURE and isinstance(stmt.value, Identifier) and stmt.value.name in self._closure_sigs:
+                    self._fn_return_closure_sig[self._cur_fn.name] = self._closure_sigs[stmt.value.name]
             else:
                 val = self._emit_const(IRType.NONE, None, line=line, col=col)
             self._emit(IRInstr(op=IROp.RET, args=(val.index,), ir_type=ret_t, line=line, column=col))
@@ -872,7 +967,59 @@ class ASTLowerer:
                 msg_s = self._cur_fn.new_slot("__fail_msg", IRType.STR)  # type: ignore[union-attr]
                 self._emit(IRInstr(op=IROp.TO_TEXT, dst=msg_s.index, args=(msg.index,), arg_types=(msg.ir_type,), ir_type=IRType.STR, line=line, column=col))
                 msg = msg_s
+            exc_target = self._get_exc_target()
+            if exc_target is not None:
+                self._emit(IRInstr(op=IROp.EXC_THROW, args=(msg.index,), extra=("RuntimeError", self.filename), line=line, column=col))
+                self._emit(IRInstr(op=IROp.CHECK_EXC, extra=exc_target, line=line, column=col))
+                self._emit(IRInstr(op=IROp.JUMP, extra=exc_target, line=line, column=col))
+                return
             self._emit(IRInstr(op=IROp.PANIC, args=(msg.index,), extra=self.filename, line=line, column=col))
+            return
+
+        if isinstance(stmt, TryStmt):
+            assert self._cur_fn is not None
+            unwind_blk = self._cur_fn.new_block("try_unwind")
+            catch_blk = self._cur_fn.new_block("catch")
+            end_blk = self._cur_fn.new_block("try_end")
+
+            self._emit(IRInstr(op=IROp.TRY_PUSH, line=line, column=col))
+            self._exc_targets.append(unwind_blk.label)
+            try:
+                for s in stmt.try_body:
+                    if self._cur_blk.is_terminated:
+                        break
+                    self._lower_stmt(s)
+            finally:
+                self._exc_targets.pop()
+
+            if not self._cur_blk.is_terminated:
+                self._emit(IRInstr(op=IROp.TRY_POP, line=line, column=col))
+                self._emit(IRInstr(op=IROp.JUMP, extra=end_blk.label, line=line, column=col))
+
+            # Exception unwind landing pad (pops try_depth before entering catch body)
+            self._cur_blk = unwind_blk
+            self._emit(IRInstr(op=IROp.TRY_POP, line=line, column=col))
+            self._emit(IRInstr(op=IROp.JUMP, extra=catch_blk.label, line=line, column=col))
+
+            # Catch block (takes active exception message into owned STR slot & clears state)
+            self._cur_blk = catch_blk
+            err_slot = self._cur_fn.new_slot(stmt.error_name or "__catch_err", IRType.STR)
+            self._emit(IRInstr(op=IROp.EXC_TAKE, dst=err_slot.index, ir_type=IRType.STR, line=line, column=col))
+            prev_err = self._vars.get(stmt.error_name) if stmt.error_name else None
+            if stmt.error_name:
+                self._vars[stmt.error_name] = err_slot
+            for s in stmt.catch_body:
+                if self._cur_blk.is_terminated:
+                    break
+                self._lower_stmt(s)
+            if stmt.error_name and prev_err is not None:
+                self._vars[stmt.error_name] = prev_err
+            elif stmt.error_name:
+                self._vars.pop(stmt.error_name, None)
+            if not self._cur_blk.is_terminated:
+                self._emit(IRInstr(op=IROp.JUMP, extra=end_blk.label, line=line, column=col))
+
+            self._cur_blk = end_blk
             return
 
         if isinstance(stmt, ExprStmt):
@@ -883,16 +1030,24 @@ class ASTLowerer:
                     if len(sig.params) == 0:
                         dst = self._cur_fn.new_slot("__call_tmp", sig.return_type)  # type: ignore[union-attr]
                         self._emit(IRInstr(op=IROp.CALL, dst=dst.index, extra=sig.ir_name, ir_type=sig.return_type, line=line, column=col))
+                        self._emit_exc_check(line, col)
+                        return
+                elif stmt.expression.name in self._closure_sigs:
+                    p_types, ret_t = self._closure_sigs[stmt.expression.name]
+                    if len(p_types) == 0:
+                        cl_slot = self._vars[stmt.expression.name]
+                        dst = self._cur_fn.new_slot("__cl_tmp", ret_t)  # type: ignore[union-attr]
+                        self._emit(IRInstr(op=IROp.CALL_CLOSURE, dst=dst.index, args=(cl_slot.index,), ir_type=ret_t, line=line, column=col))
+                        self._emit_exc_check(line, col)
                         return
             self._lower_expr(stmt.expression)
             return
 
         if isinstance(stmt, FunctionStmt):
-            self._unsupported("nested functions / closures", line, col)
+            self._lower_nested_closure(stmt)
+            return
         if isinstance(stmt, ImportStmt):
             self._unsupported(f"import '{stmt.target}'", line, col)
-        if isinstance(stmt, TryStmt):
-            self._unsupported("try/catch exception blocks", line, col)
         if isinstance(stmt, ExpectStmt):
             self._unsupported("expect assertions", line, col)
 
@@ -920,6 +1075,21 @@ class ASTLowerer:
             self._unsupported(f"literal {v!r}", line, col)
 
         if isinstance(expr, Identifier):
+            if expr.name in self._cell_vars:
+                cell_slot, inner_t = self._cell_vars[expr.name]
+                dst = self._cur_fn.new_slot(f"__cget_{expr.name}", inner_t)  # type: ignore[union-attr]
+                self._emit(
+                    IRInstr(
+                        op=IROp.CELL_GET,
+                        dst=dst.index,
+                        args=(cell_slot.index,),
+                        arg_types=(IRType.CELL,),
+                        ir_type=inner_t,
+                        line=line,
+                        column=col,
+                    )
+                )
+                return dst
             slot = self._vars.get(expr.name)
             if slot is None:
                 raise JavNativeCompileError(
@@ -983,11 +1153,19 @@ class ASTLowerer:
             self._unsupported("await expressions", line, col)
 
         if isinstance(expr, MemberExpr):
+            # Native stdlib constants (e.g., `math.pi`, `math.e`)
+            if isinstance(expr.target, Identifier):
+                std_mod = self._stdlib_imports.get(expr.target.name)
+                if std_mod and expr.name in NATIVE_STDLIB_CONSTANTS.get(std_mod, {}):
+                    ct, cv = NATIVE_STDLIB_CONSTANTS[std_mod][expr.name]
+                    return self._emit_const(ct, cv, line=line, col=col)
             container = self._lower_expr(expr.target)
             if container.ir_type != IRType.DICT:
                 self._unsupported(f"member access '.{expr.name}' on {container.ir_type.value}", line, col)
             key_slot = self._emit_const(IRType.STR, expr.name, line=line, col=col)
             val_t = self._lookup_dict_val_type(expr.target, container.index, expr.name)
+            if self._pending_type_hint is not None:
+                val_t = self._pending_type_hint
             dst = self._cur_fn.new_slot("__dget", val_t)  # type: ignore[union-attr]
             self._emit(
                 IRInstr(
@@ -1001,6 +1179,7 @@ class ASTLowerer:
                     column=col,
                 )
             )
+            self._emit_exc_check(line, col)
             if val_t == IRType.DICT:
                 cf = self._slot_dict_child_fields.get(container.index, {}).get(expr.name)
                 if cf is not None:
@@ -1035,6 +1214,8 @@ class ASTLowerer:
                 self._validate_dict_key_type(idx_slot.ir_type, expr.index.line, expr.index.column)
                 lit_key = expr.index.value if isinstance(expr.index, LiteralExpr) and isinstance(expr.index.value, str) else None
                 val_t = self._lookup_dict_val_type(expr.target, container.index, lit_key)
+                if self._pending_type_hint is not None:
+                    val_t = self._pending_type_hint
                 dst = self._cur_fn.new_slot("__dget", val_t)  # type: ignore[union-attr]
                 self._emit(
                     IRInstr(
@@ -1048,6 +1229,7 @@ class ASTLowerer:
                         column=col,
                     )
                 )
+                self._emit_exc_check(line, col)
                 if val_t == IRType.DICT and lit_key is not None:
                     cf = self._slot_dict_child_fields.get(container.index, {}).get(lit_key)
                     if cf is not None:
@@ -1075,6 +1257,7 @@ class ASTLowerer:
                         column=col,
                     )
                 )
+                self._emit_exc_check(line, col)
                 return dst
             self._unsupported(f"indexing into '{container.ir_type.value}'", line, col)
 
@@ -1149,6 +1332,8 @@ class ASTLowerer:
                 op_map = {"-": IROp.SUB_I64, "*": IROp.MUL_I64, "%": IROp.MOD_I64, "**": IROp.POW_I64}
                 dst = self._cur_fn.new_slot("__arith", IRType.I64)  # type: ignore[union-attr]
                 self._emit(IRInstr(op=op_map[op], dst=dst.index, args=(left.index, right.index), extra=self.filename, ir_type=IRType.I64, line=line, column=col))
+                if op in ("%", "**"):
+                    self._emit_exc_check(line, col)
                 return dst
             if left.ir_type.is_numeric and right.ir_type.is_numeric:
                 lf = self._cast_to_f64(left, line, col)
@@ -1156,6 +1341,8 @@ class ASTLowerer:
                 op_map_f = {"-": IROp.SUB_F64, "*": IROp.MUL_F64, "%": IROp.MOD_F64, "**": IROp.POW_F64}
                 dst = self._cur_fn.new_slot("__farith", IRType.F64)  # type: ignore[union-attr]
                 self._emit(IRInstr(op=op_map_f[op], dst=dst.index, args=(lf.index, rf.index), extra=self.filename, ir_type=IRType.F64, line=line, column=col))
+                if op == "%":
+                    self._emit_exc_check(line, col)
                 return dst
             raise JavNativeCompileError(f"Operator '{op}' expects numbers, got {left.ir_type.value} and {right.ir_type.value}.", filename=self.filename, line=line, column=col)
 
@@ -1163,12 +1350,14 @@ class ASTLowerer:
             if left.ir_type == IRType.I64 and right.ir_type == IRType.I64:
                 dst = self._cur_fn.new_slot("__div", IRType.F64)  # type: ignore[union-attr]
                 self._emit(IRInstr(op=IROp.DIV_I64, dst=dst.index, args=(left.index, right.index), extra=self.filename, ir_type=IRType.F64, line=line, column=col))
+                self._emit_exc_check(line, col)
                 return dst
             if left.ir_type.is_numeric and right.ir_type.is_numeric:
                 lf = self._cast_to_f64(left, line, col)
                 rf = self._cast_to_f64(right, line, col)
                 dst = self._cur_fn.new_slot("__fdiv", IRType.F64)  # type: ignore[union-attr]
                 self._emit(IRInstr(op=IROp.DIV_F64, dst=dst.index, args=(lf.index, rf.index), extra=self.filename, ir_type=IRType.F64, line=line, column=col))
+                self._emit_exc_check(line, col)
                 return dst
             raise JavNativeCompileError(f"Cannot divide {left.ir_type.value} by {right.ir_type.value}.", filename=self.filename, line=line, column=col)
 
@@ -1255,10 +1444,21 @@ class ASTLowerer:
     def _lower_call(self, expr: CallExpr) -> IRSlot:
         line, col = expr.line, expr.column
 
-        # Module-qualified function call: `alias.fn(args...)`
+        # Native stdlib call (`math.*`, `files.*`, `json.*`) or module-qualified call (`alias.fn(...)`)
         if isinstance(expr.callee, MemberExpr) and isinstance(expr.callee.target, Identifier):
             alias = expr.callee.target.name
             fn_name = expr.callee.name
+            std_mod = self._stdlib_imports.get(alias)
+            if std_mod is not None:
+                spec = NATIVE_STDLIB_FUNCTIONS.get(std_mod, {}).get(fn_name)
+                if spec is None:
+                    raise JavNativeCompileError(
+                        f"Native module '{std_mod}' does not provide '{fn_name}'.",
+                        filename=self.filename,
+                        line=line,
+                        column=col,
+                    )
+                return self._emit_stdlib_call_ir(spec, expr.arguments, f"{std_mod}.{fn_name}", line, col)
             exports = self._module_exports.get(alias)
             if exports is not None:
                 ir_name = exports.get(fn_name)
@@ -1375,12 +1575,367 @@ class ASTLowerer:
             self._emit(IRInstr(op=IROp.ASK, dst=dst.index, args=(prompt.index,), ir_type=IRType.STR, line=line, column=col))
             return dst
 
+        # Closure call (`inc()`, `add5(10)`)
+        if name in self._closure_sigs and name in self._vars:
+            p_types, ret_t = self._closure_sigs[name]
+            if len(args) != len(p_types):
+                raise JavNativeCompileError(
+                    f"Closure '{name}' expects {len(p_types)} argument(s), got {len(args)}.",
+                    filename=self.filename,
+                    line=line,
+                    column=col,
+                )
+            cast_args = [self._vars[name].index]
+            for arg_s, exp_t in zip(args, p_types):
+                if exp_t == IRType.F64 and arg_s.ir_type == IRType.I64:
+                    arg_s = self._cast_to_f64(arg_s, line, col)
+                cast_args.append(arg_s.index)
+            dst = self._cur_fn.new_slot("__cl_ret", ret_t)  # type: ignore[union-attr]
+            self._emit(IRInstr(op=IROp.CALL_CLOSURE, dst=dst.index, args=tuple(cast_args), ir_type=ret_t, line=line, column=col))
+            self._emit_exc_check(line, col)
+            return dst
+
         target_ir = self._local_fn_map.get(name)
         sig = self._fn_sigs.get(target_ir) if target_ir else None
         if sig is None:
             self._unsupported(f"built-in or unknown function '{name}'", line, col)
 
         return self._emit_sig_call(sig, args, name, line, col)
+
+    def _emit_stdlib_call_ir(
+        self,
+        spec: NativeStdlibFn,
+        arg_exprs: list[Expr],
+        display_name: str,
+        line: int,
+        col: int,
+    ) -> IRSlot:
+        min_a = spec.min_args if spec.min_args is not None else len(spec.param_types)
+        max_a = len(spec.param_types) + (1 if spec.uses_box_val else 0)
+        if not (min_a <= len(arg_exprs) <= max_a):
+            raise JavNativeCompileError(
+                f"Function '{display_name}' expects {min_a}..{max_a} argument(s), got {len(arg_exprs)}.",
+                filename=self.filename,
+                line=line,
+                column=col,
+            )
+        arg_slots: list[IRSlot] = [self._lower_expr(a) for a in arg_exprs]
+
+        # Supply optional defaults
+        if spec.c_symbol == "jav_rt_math_round" and len(arg_slots) == 1:
+            arg_slots.append(self._emit_const(IRType.I64, 0, line=line, col=col))
+        elif spec.c_symbol == "jav_rt_json_stringify" and len(arg_slots) == 1:
+            arg_slots.append(self._emit_const(IRType.I64, 0, line=line, col=col))
+        elif spec.c_symbol == "jav_rt_json_write_file" and len(arg_slots) == 2:
+            arg_slots.append(self._emit_const(IRType.I64, 2, line=line, col=col))
+
+        # Cast numeric args to F64 when required by libm
+        if not spec.uses_box_val:
+            casted: list[IRSlot] = []
+            for s, exp_t in zip(arg_slots, spec.param_types):
+                if exp_t == IRType.F64 and s.ir_type == IRType.I64:
+                    s = self._cast_to_f64(s, line, col)
+                casted.append(s)
+            arg_slots = casted
+
+        ret_t = spec.return_type
+        if spec.has_expected_tag and self._pending_type_hint is not None:
+            ret_t = self._pending_type_hint
+
+        dst = self._cur_fn.new_slot("__std", ret_t)  # type: ignore[union-attr]
+        self._emit(
+            IRInstr(
+                op=IROp.STDLIB_CALL,
+                dst=dst.index,
+                args=tuple(s.index for s in arg_slots),
+                arg_types=tuple(s.ir_type for s in arg_slots),
+                extra=(spec, self.filename),
+                ir_type=ret_t,
+                line=line,
+                column=col,
+            )
+        )
+        self._emit_exc_check(line, col)
+        return dst
+
+    def _find_free_vars(self, fn_stmt: FunctionStmt, outer_names: set[str]) -> list[str]:
+        """Collect variable names referenced in `fn_stmt.body` from enclosing scope."""
+        locals_set = set(fn_stmt.params)
+        free_order: list[str] = []
+        free_seen: set[str] = set()
+
+        def _visit_expr(e: Expr) -> None:
+            if isinstance(e, Identifier):
+                if e.name in outer_names and e.name not in locals_set and e.name not in free_seen:
+                    free_seen.add(e.name)
+                    free_order.append(e.name)
+            elif isinstance(e, BinaryExpr):
+                _visit_expr(e.left)
+                _visit_expr(e.right)
+            elif isinstance(e, UnaryExpr):
+                _visit_expr(e.operand)
+            elif isinstance(e, CallExpr):
+                _visit_expr(e.callee)
+                for a in e.arguments:
+                    _visit_expr(a)
+            elif isinstance(e, ListExpr):
+                for el in e.elements:
+                    _visit_expr(el)
+            elif isinstance(e, DictExpr):
+                for en in e.entries:
+                    _visit_expr(en.key)
+                    _visit_expr(en.value)
+            elif isinstance(e, IndexExpr):
+                _visit_expr(e.target)
+                _visit_expr(e.index)
+            elif isinstance(e, MemberExpr):
+                _visit_expr(e.target)
+
+        def _visit_stmt(s: Statement) -> None:
+            if isinstance(s, SetStmt):
+                _visit_expr(s.value)
+                if isinstance(s.target, Identifier):
+                    # If referencing an outer variable for mutation, capture it!
+                    if s.target.name in outer_names and s.target.name not in locals_set and s.target.name not in free_seen:
+                        free_seen.add(s.target.name)
+                        free_order.append(s.target.name)
+                    elif s.target.name not in outer_names:
+                        locals_set.add(s.target.name)
+                elif isinstance(s.target, (IndexExpr, MemberExpr)):
+                    _visit_expr(s.target)
+            elif isinstance(s, ShowStmt):
+                for e in s.expressions:
+                    _visit_expr(e)
+            elif isinstance(s, ReturnStmt) and s.value is not None:
+                _visit_expr(s.value)
+            elif isinstance(s, ExprStmt):
+                _visit_expr(s.expression)
+            elif isinstance(s, IfStmt):
+                _visit_expr(s.condition)
+                for b in s.then_body:
+                    _visit_stmt(b)
+                for eb in s.elif_branches:
+                    _visit_expr(eb.condition)
+                    for b in eb.body:
+                        _visit_stmt(b)
+                for b in s.else_body:
+                    _visit_stmt(b)
+            elif isinstance(s, (RepeatStmt, WhileStmt)):
+                if isinstance(s, WhileStmt):
+                    _visit_expr(s.condition)
+                else:
+                    _visit_expr(s.count)
+                for b in s.body:
+                    _visit_stmt(b)
+            elif isinstance(s, ForEachStmt):
+                _visit_expr(s.iterable)
+                locals_set.add(s.variable)
+                for b in s.body:
+                    _visit_stmt(b)
+            elif isinstance(s, TryStmt):
+                for b in s.try_body:
+                    _visit_stmt(b)
+                if s.error_name:
+                    locals_set.add(s.error_name)
+                for b in s.catch_body:
+                    _visit_stmt(b)
+            elif isinstance(s, FailStmt):
+                _visit_expr(s.message)
+            elif isinstance(s, FunctionStmt):
+                locals_set.add(s.name)
+                for b in s.body:
+                    _visit_stmt(b)
+
+        for st in fn_stmt.body:
+            _visit_stmt(st)
+        return free_order
+
+    def _lower_nested_closure(self, stmt: FunctionStmt) -> None:
+        """Lower a nested function into a native `JavClosure` with mutable `JavCell` captures."""
+        assert self._cur_fn is not None and self._cur_blk is not None
+        line, col = stmt.line, stmt.column
+        outer_names = set(self._vars.keys()) | set(self._cell_vars.keys())
+        free_vars = self._find_free_vars(stmt, outer_names)
+
+        # Promote captured variables in outer scope to shared `JavCell` boxes
+        cap_cells: list[tuple[str, IRSlot, IRType]] = []
+        for fv in free_vars:
+            if fv in self._cell_vars:
+                cslot, inner_t = self._cell_vars[fv]
+                cap_cells.append((fv, cslot, inner_t))
+            else:
+                orig_slot = self._vars[fv]
+                inner_t = orig_slot.ir_type
+                cslot = self._cur_fn.new_slot(f"__cell_{fv}", IRType.CELL)
+                self._emit(
+                    IRInstr(
+                        op=IROp.CELL_NEW,
+                        dst=cslot.index,
+                        args=(orig_slot.index,),
+                        arg_types=(inner_t,),
+                        ir_type=IRType.CELL,
+                        line=line,
+                        column=col,
+                    )
+                )
+                self._cell_vars[fv] = (cslot, inner_t)
+                cap_cells.append((fv, cslot, inner_t))
+
+        # Parameter & return types for closure body
+        p_types: list[IRType] = []
+        for pname in stmt.params:
+            ann = (stmt.param_types or {}).get(pname)
+            ir_t = map_annotation_to_ir(ann) if ann else IRType.I64
+            if ir_t is None:
+                self._unsupported(f"closure parameter type '{ann}'", line, col)
+            p_types.append(ir_t)
+
+        if stmt.return_type is not None:
+            ret_t = map_annotation_to_ir(stmt.return_type) or IRType.I64
+        else:
+            # Infer return type with captured types visible
+            cap_env = {fv: it for fv, _, it in cap_cells}
+            sig_tmp = _FnSig(stmt.name, stmt.name, list(stmt.params), p_types, IRType.I64, stmt, self.filename)
+            saved_env = dict(sig_tmp.param_types)
+            _ = saved_env
+            ret_t = self._infer_closure_return_type(stmt, dict(zip(stmt.params, p_types)) | cap_env)
+
+        self._closure_counter += 1
+        cl_ir_name = f"__closure_{self._closure_counter}"
+
+        # Save outer builder state
+        saved_state = (
+            self._cur_fn,
+            self._cur_blk,
+            self._cur_fn_exc_blk,
+            dict(self._vars),
+            dict(self._cell_vars),
+            dict(self._closure_sigs),
+            list(self._loops),
+            list(self._exc_targets),
+        )
+
+        # Build closure IR function: hidden arg0 = `__cl_env: closure`
+        cl_fn = IRFunction(name=cl_ir_name, return_type=ret_t, filename=self.filename, line=line)
+        self.ir_module.functions.append(cl_fn)
+        self._cur_fn = cl_fn
+        self._cur_blk = cl_fn.new_block("entry")
+        self._cur_fn_exc_blk = None
+        self._vars = {}
+        self._cell_vars = {}
+        self._loops = []
+        self._exc_targets = []
+
+        env_param = cl_fn.new_slot("__cl_env", IRType.CLOSURE)
+        cl_fn.params.append(env_param)
+        for pname, pt in zip(stmt.params, p_types):
+            ps = cl_fn.new_slot(pname, pt)
+            cl_fn.params.append(ps)
+            self._vars[pname] = ps
+
+        for idx, (fv, _, inner_t) in enumerate(cap_cells):
+            cs = cl_fn.new_slot(f"__cap_{fv}", IRType.CELL)
+            self._emit(
+                IRInstr(
+                    op=IROp.CLOSURE_GET_ENV,
+                    dst=cs.index,
+                    args=(env_param.index,),
+                    extra=idx,
+                    ir_type=IRType.CELL,
+                    line=line,
+                    column=col,
+                )
+            )
+            self._cell_vars[fv] = (cs, inner_t)
+
+        for st in stmt.body:
+            if self._cur_blk.is_terminated:
+                break
+            self._lower_stmt(st)
+
+        if not self._cur_blk.is_terminated:
+            rv = self._emit_default_ret_val(ret_t, line, col)
+            self._emit(IRInstr(op=IROp.RET, args=(rv.index,), ir_type=ret_t, line=line, column=col))
+
+        if self._cur_fn_exc_blk is not None:
+            self._cur_blk = self._cur_fn_exc_blk
+            if not self._cur_blk.is_terminated:
+                rv = self._emit_default_ret_val(ret_t, line, col)
+                self._emit(IRInstr(op=IROp.RET, args=(rv.index,), ir_type=ret_t, line=line, column=col))
+
+        # Restore outer state and construct closure object
+        (
+            self._cur_fn,
+            self._cur_blk,
+            self._cur_fn_exc_blk,
+            self._vars,
+            self._cell_vars,
+            self._closure_sigs,
+            self._loops,
+            self._exc_targets,
+        ) = saved_state
+
+        cl_slot = self._cur_fn.new_slot(stmt.name, IRType.CLOSURE)
+        self._emit(
+            IRInstr(
+                op=IROp.CLOSURE_NEW,
+                dst=cl_slot.index,
+                extra=(cl_ir_name, len(cap_cells)),
+                ir_type=IRType.CLOSURE,
+                line=line,
+                column=col,
+            )
+        )
+        for idx, (_, cslot, _) in enumerate(cap_cells):
+            self._emit(
+                IRInstr(
+                    op=IROp.CLOSURE_SET_ENV,
+                    args=(cl_slot.index, cslot.index),
+                    arg_types=(IRType.CLOSURE, IRType.CELL),
+                    extra=idx,
+                    line=line,
+                    column=col,
+                )
+            )
+        self._vars[stmt.name] = cl_slot
+        self._closure_sigs[stmt.name] = (p_types, ret_t)
+
+    def _infer_closure_return_type(self, fn_stmt: FunctionStmt, env: dict[str, IRType]) -> IRType:
+        def _quick(e: Expr) -> IRType | None:
+            if isinstance(e, Identifier):
+                return env.get(e.name)
+            if isinstance(e, LiteralExpr):
+                return self._quick_expr_type(e)
+            if isinstance(e, BinaryExpr):
+                if e.operator in ("==", "!=", "<", "<=", ">", ">=", "and", "or", "contains", "in", "not_in"):
+                    return IRType.BOOL
+                if e.operator == "/":
+                    return IRType.F64
+                lt, rt = _quick(e.left), _quick(e.right)
+                if e.operator == "+" and (lt == IRType.STR or rt == IRType.STR):
+                    return IRType.STR
+                if lt == IRType.F64 or rt == IRType.F64:
+                    return IRType.F64
+                if lt == IRType.I64 and rt == IRType.I64:
+                    return IRType.I64
+            return self._quick_expr_type(e)
+
+        found: set[IRType] = set()
+        for s in fn_stmt.body:
+            if isinstance(s, ReturnStmt):
+                if s.value is None:
+                    found.add(IRType.NONE)
+                else:
+                    rt = _quick(s.value)
+                    if rt is not None:
+                        found.add(rt)
+        if not found:
+            return IRType.NONE
+        if IRType.STR in found:
+            return IRType.STR
+        if IRType.F64 in found:
+            return IRType.F64
+        return next(iter(found))
 
     def _emit_sig_call(self, sig: _FnSig, args: list[IRSlot], display_name: str, line: int, col: int) -> IRSlot:
         if len(args) != len(sig.params):
@@ -1406,6 +1961,7 @@ class ASTLowerer:
 
         dst = self._cur_fn.new_slot("__ret", sig.return_type)  # type: ignore[union-attr]
         self._emit(IRInstr(op=IROp.CALL, dst=dst.index, args=tuple(cast_args), extra=sig.ir_name, ir_type=sig.return_type, line=line, column=col))
+        self._emit_exc_check(line, col)
         return dst
 
     def _validate_dict_key_type(self, key_type: IRType, line: int, col: int) -> None:

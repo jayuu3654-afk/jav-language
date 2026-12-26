@@ -1,10 +1,13 @@
+#define _POSIX_C_SOURCE 200809L
 #include "jav_rt.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* ---------- Runtime Allocation Tracking ---------- */
 
@@ -12,9 +15,36 @@ static int64_t g_live_allocs = 0;
 static int64_t g_live_str = 0;
 static int64_t g_live_list = 0;
 static int64_t g_live_dict = 0;
+static int64_t g_live_closure = 0;
+static int64_t g_live_cell = 0;
 static int64_t g_total_allocs = 0;
 static int64_t g_total_frees = 0;
 static int64_t g_peak_allocs = 0;
+
+/* ---------- Trial-Deletion Cycle GC State ---------- */
+
+#define GC_STATE_NORMAL 0
+#define GC_STATE_LIVE   1
+#define GC_STATE_DYING  2
+
+static JavGCHeader *g_gc_head = NULL;
+static JavGCHeader *g_gc_tail = NULL;
+static int64_t g_gc_candidates = 0;
+static int64_t g_gc_enabled = 1;
+static int64_t g_gc_in_progress = 0;
+static int64_t g_gc_cycles = 0;
+static int64_t g_gc_collected = 0;
+static double  g_gc_last_ms = 0.0;
+static double  g_gc_total_ms = 0.0;
+
+/* ---------- Exception State (zero setjmp/longjmp) ---------- */
+
+static int64_t g_try_depth = 0;
+static int64_t g_has_exc = 0;
+static JavStr *g_exc_type = NULL;
+static JavStr *g_exc_msg = NULL;
+static char    g_exc_file[512];
+static int64_t g_exc_line = 0;
 
 static void record_alloc(int64_t tag) {
     g_live_allocs++;
@@ -22,6 +52,8 @@ static void record_alloc(int64_t tag) {
     if (tag == JAV_TAG_STR) g_live_str++;
     else if (tag == JAV_TAG_LIST) g_live_list++;
     else if (tag == JAV_TAG_DICT) g_live_dict++;
+    else if (tag == JAV_TAG_CLOSURE) g_live_closure++;
+    else if (tag == JAV_TAG_CELL) g_live_cell++;
     if (g_live_allocs > g_peak_allocs) g_peak_allocs = g_live_allocs;
 }
 
@@ -31,6 +63,31 @@ static void record_free(int64_t tag) {
     if (tag == JAV_TAG_STR) g_live_str--;
     else if (tag == JAV_TAG_LIST) g_live_list--;
     else if (tag == JAV_TAG_DICT) g_live_dict--;
+    else if (tag == JAV_TAG_CLOSURE) g_live_closure--;
+    else if (tag == JAV_TAG_CELL) g_live_cell--;
+}
+
+static void gc_track(JavGCHeader *hdr, int64_t kind) {
+    hdr->refcount = 1;
+    hdr->gc_refs = 0;
+    hdr->gc_kind = kind;
+    hdr->gc_state = GC_STATE_NORMAL;
+    hdr->gc_prev = g_gc_tail;
+    hdr->gc_next = NULL;
+    if (g_gc_tail) g_gc_tail->gc_next = hdr;
+    else g_gc_head = hdr;
+    g_gc_tail = hdr;
+    g_gc_candidates++;
+}
+
+static void gc_untrack(JavGCHeader *hdr) {
+    if (hdr->gc_prev) hdr->gc_prev->gc_next = hdr->gc_next;
+    else if (g_gc_head == hdr) g_gc_head = hdr->gc_next;
+    if (hdr->gc_next) hdr->gc_next->gc_prev = hdr->gc_prev;
+    else if (g_gc_tail == hdr) g_gc_tail = hdr->gc_prev;
+    hdr->gc_prev = NULL;
+    hdr->gc_next = NULL;
+    if (g_gc_candidates > 0) g_gc_candidates--;
 }
 
 static void *rt_malloc(size_t n) {
@@ -72,18 +129,30 @@ static int64_t f64_to_bits(double d) {
     return bits;
 }
 
-int64_t jav_rt_abi_version(void) {
-    return JAV_RT_ABI_VERSION;
+static double now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
 }
 
+int64_t jav_rt_abi_version(void) { return JAV_RT_ABI_VERSION; }
+
 void jav_rt_init(void) {
-    g_live_allocs = 0;
-    g_live_str = 0;
-    g_live_list = 0;
-    g_live_dict = 0;
-    g_total_allocs = 0;
-    g_total_frees = 0;
-    g_peak_allocs = 0;
+    g_live_allocs = g_live_str = g_live_list = g_live_dict = 0;
+    g_live_closure = g_live_cell = 0;
+    g_total_allocs = g_total_frees = g_peak_allocs = 0;
+    g_gc_head = g_gc_tail = NULL;
+    g_gc_candidates = 0;
+    g_gc_enabled = 1;
+    g_gc_in_progress = 0;
+    g_gc_cycles = g_gc_collected = 0;
+    g_gc_last_ms = g_gc_total_ms = 0.0;
+    g_try_depth = 0;
+    g_has_exc = 0;
+    g_exc_type = NULL;
+    g_exc_msg = NULL;
+    g_exc_file[0] = '\0';
+    g_exc_line = 0;
 }
 
 void jav_rt_print_stats(void) {
@@ -92,7 +161,7 @@ void jav_rt_print_stats(void) {
         "  Total allocations: %lld\n"
         "  Total frees:       %lld\n"
         "  Peak live objects: %lld\n"
-        "  Live objects:      %lld (str=%lld, list=%lld, dict=%lld)\n",
+        "  Live objects:      %lld (str=%lld, list=%lld, dict=%lld, closure=%lld, cell=%lld)\n",
         JAV_RT_ABI_VERSION,
         (long long)g_total_allocs,
         (long long)g_total_frees,
@@ -100,29 +169,121 @@ void jav_rt_print_stats(void) {
         (long long)g_live_allocs,
         (long long)g_live_str,
         (long long)g_live_list,
-        (long long)g_live_dict);
+        (long long)g_live_dict,
+        (long long)g_live_closure,
+        (long long)g_live_cell);
+}
+
+void jav_rt_gc_print_stats(void) {
+    fprintf(stderr,
+        "JAV Native Cycle GC Stats:\n"
+        "  Enabled:           %s\n"
+        "  GC cycles:         %lld\n"
+        "  Candidates:        %lld\n"
+        "  Collected objects: %lld\n"
+        "  Last cycle time:   %.3f ms\n"
+        "  Total GC time:     %.3f ms\n",
+        g_gc_enabled ? "yes" : "no",
+        (long long)g_gc_cycles,
+        (long long)g_gc_candidates,
+        (long long)g_gc_collected,
+        g_gc_last_ms,
+        g_gc_total_ms);
 }
 
 void jav_rt_shutdown(void) {
+    const char *auto_gc = getenv("JAV_RT_AUTO_GC");
+    const char *gc_stats_env = getenv("JAV_RT_REPORT_GC_STATS");
     const char *stats_env = getenv("JAV_RT_REPORT_STATS");
     const char *leaks_env = getenv("JAV_RT_REPORT_LEAKS");
+
+    /* Run final cycle collection when enabled so unreachable cycles are reclaimed before leak report */
+    if (g_gc_enabled && g_gc_candidates > 0 && (!auto_gc || auto_gc[0] != '0')) {
+        jav_rt_gc_collect();
+    }
+
+    if (g_has_exc) {
+        fprintf(stderr, "Error in %s, line %lld:\n%s\n",
+                g_exc_file[0] ? g_exc_file : "<native>",
+                (long long)g_exc_line,
+                g_exc_msg ? g_exc_msg->data : "Unhandled runtime error.");
+        jav_rt_exc_clear();
+    }
+
     if (stats_env && stats_env[0] == '1') {
         jav_rt_print_stats();
-    } else if (leaks_env && leaks_env[0] == '1') {
-        fprintf(stderr, "JAV Native Leak Check: live=%lld (str=%lld, list=%lld, dict=%lld)\n",
-                (long long)g_live_allocs, (long long)g_live_str,
-                (long long)g_live_list, (long long)g_live_dict);
+    }
+    if (gc_stats_env && gc_stats_env[0] == '1') {
+        jav_rt_gc_print_stats();
+    }
+    if ((!stats_env || stats_env[0] != '1') && leaks_env && leaks_env[0] == '1') {
+        fprintf(stderr,
+                "JAV Native Leak Check: live=%lld (str=%lld, list=%lld, dict=%lld, closure=%lld, cell=%lld)\n",
+                (long long)g_live_allocs, (long long)g_live_str, (long long)g_live_list,
+                (long long)g_live_dict, (long long)g_live_closure, (long long)g_live_cell);
     }
 }
 
-int64_t jav_rt_live_allocs(void) { return g_live_allocs; }
+int64_t jav_rt_live_allocs(void)  { return g_live_allocs; }
+int64_t jav_rt_live_str(void)     { return g_live_str; }
+int64_t jav_rt_live_list(void)    { return g_live_list; }
+int64_t jav_rt_live_dict(void)    { return g_live_dict; }
+int64_t jav_rt_live_closure(void) { return g_live_closure; }
+int64_t jav_rt_live_cell(void)    { return g_live_cell; }
 int64_t jav_rt_total_allocs(void) { return g_total_allocs; }
-int64_t jav_rt_total_frees(void) { return g_total_frees; }
-int64_t jav_rt_peak_allocs(void) { return g_peak_allocs; }
+int64_t jav_rt_total_frees(void)  { return g_total_frees; }
+int64_t jav_rt_peak_allocs(void)  { return g_peak_allocs; }
 
-/* ---------- Errors ---------- */
+/* ---------- Exception Handling ---------- */
 
-void jav_rt_panic(const char *msg, const char *filename, int64_t line) {
+void jav_rt_try_push(void) { g_try_depth++; }
+void jav_rt_try_pop(void)  { if (g_try_depth > 0) g_try_depth--; }
+int64_t jav_rt_exc_has(void) { return g_has_exc; }
+
+JavStr *jav_rt_exc_message(void) {
+    if (!g_exc_msg) return jav_rt_str_from_cstr("");
+    return jav_rt_str_retain(g_exc_msg);
+}
+
+JavStr *jav_rt_exc_type(void) {
+    if (!g_exc_type) return jav_rt_str_from_cstr("RuntimeError");
+    return jav_rt_str_retain(g_exc_type);
+}
+
+void jav_rt_exc_clear(void) {
+    g_has_exc = 0;
+    if (g_exc_type) { jav_rt_str_release(g_exc_type); g_exc_type = NULL; }
+    if (g_exc_msg)  { jav_rt_str_release(g_exc_msg);  g_exc_msg = NULL; }
+    g_exc_file[0] = '\0';
+    g_exc_line = 0;
+}
+
+void jav_rt_exc_set(const char *exc_type, const char *msg, const char *filename, int64_t line) {
+    jav_rt_exc_clear();
+    g_has_exc = 1;
+    g_exc_type = jav_rt_str_from_cstr(exc_type ? exc_type : "RuntimeError");
+    g_exc_msg = jav_rt_str_from_cstr(msg ? msg : "Runtime error.");
+    snprintf(g_exc_file, sizeof(g_exc_file), "%s", filename ? filename : "<native>");
+    g_exc_line = line;
+}
+
+void jav_rt_exc_rethrow(void) {
+    if (!g_has_exc) return;
+    if (g_try_depth > 0) return;
+    fprintf(stderr, "Error in %s, line %lld:\n%s\n",
+            g_exc_file[0] ? g_exc_file : "<native>",
+            (long long)g_exc_line,
+            g_exc_msg ? g_exc_msg->data : "Runtime error.");
+    fflush(stderr);
+    jav_rt_exc_clear();
+    exit(1);
+}
+
+void jav_rt_panic_typed(const char *exc_type, const char *msg, const char *filename, int64_t line) {
+    if (g_try_depth > 0) {
+        jav_rt_exc_set(exc_type, msg, filename, line);
+        return;
+    }
     fprintf(stderr, "Error in %s, line %lld:\n%s\n",
             filename ? filename : "<native>",
             (long long)line,
@@ -131,26 +292,30 @@ void jav_rt_panic(const char *msg, const char *filename, int64_t line) {
     exit(1);
 }
 
+void jav_rt_panic(const char *msg, const char *filename, int64_t line) {
+    jav_rt_panic_typed("RuntimeError", msg, filename, line);
+}
+
 void jav_rt_panic_div_zero(const char *filename, int64_t line) {
-    jav_rt_panic("Cannot divide by zero.", filename, line);
+    jav_rt_panic_typed("ZeroDivisionError", "Cannot divide by zero.", filename, line);
 }
 
 void jav_rt_panic_mod_zero(const char *filename, int64_t line) {
-    jav_rt_panic("Cannot divide by zero when finding remainder.", filename, line);
+    jav_rt_panic_typed("ZeroDivisionError", "Cannot divide by zero when finding remainder.", filename, line);
 }
 
 void jav_rt_check_repeat(int64_t count, const char *filename, int64_t line) {
     if (count < 0) {
         char buf[128];
         snprintf(buf, sizeof(buf), "Repeat count cannot be negative (%lld).", (long long)count);
-        jav_rt_panic(buf, filename, line);
+        jav_rt_panic_typed("RuntimeError", buf, filename, line);
     }
 }
 
-/* ---------- Math ---------- */
+/* ---------- Core Math Helpers ---------- */
 
 int64_t jav_rt_mod_i64(int64_t a, int64_t b, const char *filename, int64_t line) {
-    if (b == 0) jav_rt_panic_mod_zero(filename, line);
+    if (b == 0) { jav_rt_panic_mod_zero(filename, line); return 0; }
     int64_t r = a % b;
     if ((r != 0) && ((r < 0) != (b < 0))) r += b;
     return r;
@@ -158,7 +323,10 @@ int64_t jav_rt_mod_i64(int64_t a, int64_t b, const char *filename, int64_t line)
 
 int64_t jav_rt_pow_i64(int64_t base, int64_t exp, const char *filename, int64_t line) {
     if (exp < 0) {
-        if (base == 0) jav_rt_panic("Cannot raise zero to a negative power.", filename, line);
+        if (base == 0) {
+            jav_rt_panic_typed("ZeroDivisionError", "Cannot raise zero to a negative power.", filename, line);
+            return 0;
+        }
         return (int64_t)pow((double)base, (double)exp);
     }
     int64_t result = 1, b = base, e = exp;
@@ -171,15 +339,15 @@ int64_t jav_rt_pow_i64(int64_t base, int64_t exp, const char *filename, int64_t 
 }
 
 double jav_rt_mod_f64(double a, double b, const char *filename, int64_t line) {
-    if (b == 0.0) jav_rt_panic_mod_zero(filename, line);
+    if (b == 0.0) { jav_rt_panic_mod_zero(filename, line); return 0.0; }
     double r = fmod(a, b);
     if ((r != 0.0) && ((r < 0.0) != (b < 0.0))) r += b;
     return r;
 }
 
-double jav_rt_pow_f64(double base, double exp) { return pow(base, exp); }
+double  jav_rt_pow_f64(double base, double exp) { return pow(base, exp); }
 int64_t jav_rt_abs_i64(int64_t v) { return v < 0 ? -v : v; }
-double jav_rt_abs_f64(double v) { return fabs(v); }
+double  jav_rt_abs_f64(double v) { return fabs(v); }
 
 /* ---------- Reference Counting Dispatch ---------- */
 
@@ -188,6 +356,8 @@ void jav_rt_retain_val(int64_t bits, int64_t tag) {
     if (tag == JAV_TAG_STR) jav_rt_str_retain((JavStr *)(uintptr_t)bits);
     else if (tag == JAV_TAG_LIST) jav_rt_list_retain((JavList *)(uintptr_t)bits);
     else if (tag == JAV_TAG_DICT) jav_rt_dict_retain((JavDict *)(uintptr_t)bits);
+    else if (tag == JAV_TAG_CLOSURE) jav_rt_closure_retain((JavClosure *)(uintptr_t)bits);
+    else if (tag == JAV_TAG_CELL) jav_rt_cell_retain((JavCell *)(uintptr_t)bits);
 }
 
 void jav_rt_release_val(int64_t bits, int64_t tag) {
@@ -195,6 +365,8 @@ void jav_rt_release_val(int64_t bits, int64_t tag) {
     if (tag == JAV_TAG_STR) jav_rt_str_release((JavStr *)(uintptr_t)bits);
     else if (tag == JAV_TAG_LIST) jav_rt_list_release((JavList *)(uintptr_t)bits);
     else if (tag == JAV_TAG_DICT) jav_rt_dict_release((JavDict *)(uintptr_t)bits);
+    else if (tag == JAV_TAG_CLOSURE) jav_rt_closure_release((JavClosure *)(uintptr_t)bits);
+    else if (tag == JAV_TAG_CELL) jav_rt_cell_release((JavCell *)(uintptr_t)bits);
 }
 
 /* ---------- Strings ---------- */
@@ -209,6 +381,10 @@ static JavStr *str_alloc_copy(const char *data, int64_t len) {
     s->data = buf;
     record_alloc(JAV_TAG_STR);
     return s;
+}
+
+JavStr *jav_rt_str_from_len(const char *data, int64_t len) {
+    return str_alloc_copy(data ? data : "", len > 0 ? len : 0);
 }
 
 JavStr *jav_rt_str_from_cstr(const char *cstr) {
@@ -238,19 +414,38 @@ static void fmt_double(double d, char *buf, size_t buf_size) {
     if (isnan(d)) snprintf(buf, buf_size, "nan");
     else if (isinf(d)) snprintf(buf, buf_size, d < 0 ? "-inf" : "inf");
     else if (floor(d) == d && fabs(d) < 1e15) snprintf(buf, buf_size, "%.1f", d);
-    else snprintf(buf, buf_size, "%.17g", d);
+    else {
+        snprintf(buf, buf_size, "%.15g", d);
+        if (strtod(buf, NULL) != d) snprintf(buf, buf_size, "%.17g", d);
+    }
 }
 
-static JavStr *format_list(JavList *list);
-static JavStr *format_dict(JavDict *dict);
+static JavStr *format_list_seen(JavList *list, const void **seen, int depth);
+static JavStr *format_dict_seen(JavDict *dict, const void **seen, int depth);
 
-static JavStr *format_value_internal(int64_t bits, int64_t tag, int nested) {
+static int ptr_in_seen(const void *ptr, const void **seen, int depth) {
+    for (int i = 0; i < depth; i++) {
+        if (seen[i] == ptr) return 1;
+    }
+    return 0;
+}
+
+static void sb_append(char **buf, size_t *len, size_t *cap, const char *data, size_t n) {
+    while (*len + n + 4 >= *cap) {
+        *cap *= 2;
+        *buf = (char *)rt_realloc(*buf, *cap);
+    }
+    if (n > 0) {
+        memcpy(*buf + *len, data, n);
+        *len += n;
+    }
+}
+
+static JavStr *format_value_seen(int64_t bits, int64_t tag, int nested, const void **seen, int depth) {
     char buf[128];
     switch (tag) {
-        case JAV_TAG_NONE:
-            return jav_rt_str_from_cstr("nothing");
-        case JAV_TAG_BOOL:
-            return jav_rt_str_from_cstr(bits ? "true" : "false");
+        case JAV_TAG_NONE:    return jav_rt_str_from_cstr("nothing");
+        case JAV_TAG_BOOL:    return jav_rt_str_from_cstr(bits ? "true" : "false");
         case JAV_TAG_I64:
             snprintf(buf, sizeof(buf), "%lld", (long long)bits);
             return jav_rt_str_from_cstr(buf);
@@ -271,33 +466,24 @@ static JavStr *format_value_internal(int64_t bits, int64_t tag, int nested) {
             free(tmp);
             return res;
         }
-        case JAV_TAG_LIST:
-            return format_list((JavList *)(uintptr_t)bits);
-        case JAV_TAG_DICT:
-            return format_dict((JavDict *)(uintptr_t)bits);
-        default:
-            return jav_rt_str_from_cstr("unknown");
+        case JAV_TAG_LIST:    return format_list_seen((JavList *)(uintptr_t)bits, seen, depth);
+        case JAV_TAG_DICT:    return format_dict_seen((JavDict *)(uintptr_t)bits, seen, depth);
+        case JAV_TAG_CLOSURE: return jav_rt_str_from_cstr("<closure>");
+        case JAV_TAG_CELL:    return jav_rt_str_from_cstr("<cell>");
+        default:              return jav_rt_str_from_cstr("unknown");
     }
 }
 
-static void sb_append(char **buf, size_t *len, size_t *cap, const char *data, size_t n) {
-    while (*len + n + 4 >= *cap) {
-        *cap *= 2;
-        *buf = (char *)rt_realloc(*buf, *cap);
-    }
-    if (n > 0) {
-        memcpy(*buf + *len, data, n);
-        *len += n;
-    }
-}
-
-static JavStr *format_list(JavList *list) {
+static JavStr *format_list_seen(JavList *list, const void **seen, int depth) {
+    if (!list) return jav_rt_str_from_cstr("[]");
+    if (ptr_in_seen(list, seen, depth) || depth >= 64) return jav_rt_str_from_cstr("[...]");
+    seen[depth] = list;
     size_t cap = 64, len = 0;
     char *buf = (char *)rt_malloc(cap);
     sb_append(&buf, &len, &cap, "[", 1);
     for (int64_t i = 0; i < list->length; i++) {
         if (i > 0) sb_append(&buf, &len, &cap, ", ", 2);
-        JavStr *part = format_value_internal(list->items[i].bits, list->items[i].tag, 1);
+        JavStr *part = format_value_seen(list->items[i].bits, list->items[i].tag, 1, seen, depth + 1);
         sb_append(&buf, &len, &cap, part->data, (size_t)part->length);
         jav_rt_str_release(part);
     }
@@ -308,7 +494,10 @@ static JavStr *format_list(JavList *list) {
     return res;
 }
 
-static JavStr *format_dict(JavDict *dict) {
+static JavStr *format_dict_seen(JavDict *dict, const void **seen, int depth) {
+    if (!dict) return jav_rt_str_from_cstr("{}");
+    if (ptr_in_seen(dict, seen, depth) || depth >= 64) return jav_rt_str_from_cstr("{...}");
+    seen[depth] = dict;
     size_t cap = 64, len = 0;
     char *buf = (char *)rt_malloc(cap);
     sb_append(&buf, &len, &cap, "{", 1);
@@ -317,8 +506,8 @@ static JavStr *format_dict(JavDict *dict) {
         if (dict->entries[idx].state != JAV_ENTRY_OCCUPIED) continue;
         if (!first) sb_append(&buf, &len, &cap, ", ", 2);
         first = 0;
-        JavStr *k = format_value_internal(dict->entries[idx].key.bits, dict->entries[idx].key.tag, 1);
-        JavStr *v = format_value_internal(dict->entries[idx].value.bits, dict->entries[idx].value.tag, 1);
+        JavStr *k = format_value_seen(dict->entries[idx].key.bits, dict->entries[idx].key.tag, 1, seen, depth + 1);
+        JavStr *v = format_value_seen(dict->entries[idx].value.bits, dict->entries[idx].value.tag, 1, seen, depth + 1);
         sb_append(&buf, &len, &cap, k->data, (size_t)k->length);
         sb_append(&buf, &len, &cap, ": ", 2);
         sb_append(&buf, &len, &cap, v->data, (size_t)v->length);
@@ -332,20 +521,26 @@ static JavStr *format_dict(JavDict *dict) {
     return res;
 }
 
+JavStr *jav_rt_format_value(int64_t bits, int64_t tag, int nested) {
+    const void *seen[64];
+    return format_value_seen(bits, tag, nested, seen, 0);
+}
+
 JavStr *jav_rt_to_text(int64_t bits, int64_t tag) {
-    return format_value_internal(bits, tag, 0);
+    return jav_rt_format_value(bits, tag, 0);
 }
 
 JavStr *jav_rt_type_of(int64_t tag) {
     switch (tag) {
-        case JAV_TAG_NONE: return jav_rt_str_from_cstr("nothing");
-        case JAV_TAG_BOOL: return jav_rt_str_from_cstr("boolean");
-        case JAV_TAG_I64:  return jav_rt_str_from_cstr("number");
-        case JAV_TAG_F64:  return jav_rt_str_from_cstr("decimal");
-        case JAV_TAG_STR:  return jav_rt_str_from_cstr("text");
-        case JAV_TAG_LIST: return jav_rt_str_from_cstr("list");
-        case JAV_TAG_DICT: return jav_rt_str_from_cstr("dictionary");
-        default:           return jav_rt_str_from_cstr("unknown");
+        case JAV_TAG_NONE:    return jav_rt_str_from_cstr("nothing");
+        case JAV_TAG_BOOL:    return jav_rt_str_from_cstr("boolean");
+        case JAV_TAG_I64:     return jav_rt_str_from_cstr("number");
+        case JAV_TAG_F64:     return jav_rt_str_from_cstr("decimal");
+        case JAV_TAG_STR:     return jav_rt_str_from_cstr("text");
+        case JAV_TAG_LIST:    return jav_rt_str_from_cstr("list");
+        case JAV_TAG_DICT:    return jav_rt_str_from_cstr("dictionary");
+        case JAV_TAG_CLOSURE: return jav_rt_str_from_cstr("function");
+        default:              return jav_rt_str_from_cstr("unknown");
     }
 }
 
@@ -362,9 +557,49 @@ int64_t jav_rt_to_bool(int64_t bits, int64_t tag) {
     }
 }
 
+int64_t jav_rt_to_i64(int64_t bits, int64_t tag, const char *filename, int64_t line) {
+    if (tag == JAV_TAG_I64) return bits;
+    if (tag == JAV_TAG_F64) return (int64_t)bits_to_f64(bits);
+    if (tag == JAV_TAG_BOOL) return bits ? 1 : 0;
+    if (tag == JAV_TAG_STR && bits) {
+        JavStr *s = (JavStr *)(uintptr_t)bits;
+        char *endp = NULL;
+        errno = 0;
+        long long v = strtoll(s->data, &endp, 10);
+        if (errno == 0 && endp && endp != s->data) {
+            while (*endp && isspace((unsigned char)*endp)) endp++;
+            if (*endp == '\0') return (int64_t)v;
+        }
+        jav_rt_panic_typed("TypeError", "Cannot convert text to whole number.", filename, line);
+        return 0;
+    }
+    jav_rt_panic_typed("TypeError", "Cannot convert value to whole number.", filename, line);
+    return 0;
+}
+
+double jav_rt_to_f64(int64_t bits, int64_t tag, const char *filename, int64_t line) {
+    if (tag == JAV_TAG_F64) return bits_to_f64(bits);
+    if (tag == JAV_TAG_I64) return (double)bits;
+    if (tag == JAV_TAG_BOOL) return bits ? 1.0 : 0.0;
+    if (tag == JAV_TAG_STR && bits) {
+        JavStr *s = (JavStr *)(uintptr_t)bits;
+        char *endp = NULL;
+        errno = 0;
+        double v = strtod(s->data, &endp);
+        if (errno == 0 && endp && endp != s->data) {
+            while (*endp && isspace((unsigned char)*endp)) endp++;
+            if (*endp == '\0') return v;
+        }
+        jav_rt_panic_typed("TypeError", "Cannot convert text to decimal.", filename, line);
+        return 0.0;
+    }
+    jav_rt_panic_typed("TypeError", "Cannot convert value to decimal.", filename, line);
+    return 0.0;
+}
+
 JavStr *jav_rt_str_concat(int64_t a_bits, int64_t a_tag, int64_t b_bits, int64_t b_tag) {
-    JavStr *sa = format_value_internal(a_bits, a_tag, 0);
-    JavStr *sb = format_value_internal(b_bits, b_tag, 0);
+    JavStr *sa = jav_rt_format_value(a_bits, a_tag, 0);
+    JavStr *sb = jav_rt_format_value(b_bits, b_tag, 0);
     int64_t total = sa->length + sb->length;
     char *buf = (char *)rt_malloc((size_t)total + 1);
     if (sa->length > 0) memcpy(buf, sa->data, (size_t)sa->length);
@@ -381,9 +616,7 @@ JavStr *jav_rt_str_repeat(JavStr *s, int64_t count) {
     if (count <= 0 || !s || s->length == 0) return str_alloc_copy("", 0);
     int64_t total = s->length * count;
     char *buf = (char *)rt_malloc((size_t)total + 1);
-    for (int64_t i = 0; i < count; i++) {
-        memcpy(buf + i * s->length, s->data, (size_t)s->length);
-    }
+    for (int64_t i = 0; i < count; i++) memcpy(buf + i * s->length, s->data, (size_t)s->length);
     buf[total] = '\0';
     JavStr *res = str_alloc_copy(buf, total);
     free(buf);
@@ -393,71 +626,162 @@ JavStr *jav_rt_str_repeat(JavStr *s, int64_t count) {
 int64_t jav_rt_str_len(JavStr *s) { return s ? s->length : 0; }
 
 JavStr *jav_rt_str_get(JavStr *s, int64_t index, const char *filename, int64_t line) {
+    if (!s) { jav_rt_panic_typed("IndexError", "Cannot index empty string.", filename, line); return jav_rt_str_from_cstr(""); }
     int64_t idx = index < 0 ? s->length + index : index;
     if (idx < 0 || idx >= s->length) {
         char buf[128];
         snprintf(buf, sizeof(buf), "Index %lld is out of range for length %lld.", (long long)index, (long long)s->length);
-        jav_rt_panic(buf, filename, line);
+        jav_rt_panic_typed("IndexError", buf, filename, line);
+        return jav_rt_str_from_cstr("");
     }
     return str_alloc_copy(s->data + idx, 1);
 }
 
 int64_t jav_rt_str_eq(JavStr *a, JavStr *b) {
-    if (a == b) return 1;
-    if (!a || !b || a->length != b->length) return 0;
+    if (!a || !b) return a == b;
+    if (a->length != b->length) return 0;
     return memcmp(a->data, b->data, (size_t)a->length) == 0 ? 1 : 0;
 }
 
-int64_t jav_rt_str_cmp(JavStr *a, JavStr *b) { return (int64_t)strcmp(a->data, b->data); }
+int64_t jav_rt_str_cmp(JavStr *a, JavStr *b) {
+    if (!a || !b) return 0;
+    return (int64_t)strcmp(a->data, b->data);
+}
+
 int64_t jav_rt_str_contains(JavStr *haystack, JavStr *needle) {
     if (!haystack || !needle) return 0;
     return strstr(haystack->data, needle->data) != NULL ? 1 : 0;
 }
 
+int64_t jav_rt_str_starts_with(JavStr *s, JavStr *prefix) {
+    if (!s || !prefix) return 0;
+    if (prefix->length > s->length) return 0;
+    return memcmp(s->data, prefix->data, (size_t)prefix->length) == 0 ? 1 : 0;
+}
+
+int64_t jav_rt_str_ends_with(JavStr *s, JavStr *suffix) {
+    if (!s || !suffix) return 0;
+    if (suffix->length > s->length) return 0;
+    return memcmp(s->data + s->length - suffix->length, suffix->data, (size_t)suffix->length) == 0 ? 1 : 0;
+}
+
 JavStr *jav_rt_str_upper(JavStr *s) {
-    JavStr *res = str_alloc_copy(s->data, s->length);
-    for (int64_t i = 0; i < res->length; i++) res->data[i] = (char)toupper((unsigned char)res->data[i]);
+    if (!s) return str_alloc_copy("", 0);
+    char *buf = (char *)rt_malloc((size_t)s->length + 1);
+    for (int64_t i = 0; i < s->length; i++) buf[i] = (char)toupper((unsigned char)s->data[i]);
+    buf[s->length] = '\0';
+    JavStr *res = str_alloc_copy(buf, s->length);
+    free(buf);
     return res;
 }
 
 JavStr *jav_rt_str_lower(JavStr *s) {
-    JavStr *res = str_alloc_copy(s->data, s->length);
-    for (int64_t i = 0; i < res->length; i++) res->data[i] = (char)tolower((unsigned char)res->data[i]);
+    if (!s) return str_alloc_copy("", 0);
+    char *buf = (char *)rt_malloc((size_t)s->length + 1);
+    for (int64_t i = 0; i < s->length; i++) buf[i] = (char)tolower((unsigned char)s->data[i]);
+    buf[s->length] = '\0';
+    JavStr *res = str_alloc_copy(buf, s->length);
+    free(buf);
     return res;
 }
 
 JavStr *jav_rt_str_trim(JavStr *s) {
+    if (!s) return str_alloc_copy("", 0);
     int64_t start = 0, end = s->length;
     while (start < end && isspace((unsigned char)s->data[start])) start++;
     while (end > start && isspace((unsigned char)s->data[end - 1])) end--;
     return str_alloc_copy(s->data + start, end - start);
 }
 
-/* ---------- Lists ---------- */
+JavStr *jav_rt_str_replace(JavStr *s, JavStr *old_sub, JavStr *new_sub) {
+    if (!s || !old_sub || !new_sub) return jav_rt_str_from_cstr("");
+    if (old_sub->length == 0) return jav_rt_str_retain(s);
+    size_t cap = (size_t)s->length + 16, len = 0;
+    char *buf = (char *)rt_malloc(cap);
+    const char *p = s->data;
+    const char *found;
+    while ((found = strstr(p, old_sub->data)) != NULL) {
+        sb_append(&buf, &len, &cap, p, (size_t)(found - p));
+        sb_append(&buf, &len, &cap, new_sub->data, (size_t)new_sub->length);
+        p = found + old_sub->length;
+    }
+    sb_append(&buf, &len, &cap, p, strlen(p));
+    buf[len] = '\0';
+    JavStr *res = str_alloc_copy(buf, (int64_t)len);
+    free(buf);
+    return res;
+}
+
+JavList *jav_rt_str_split(JavStr *s, JavStr *sep) {
+    JavList *out = jav_rt_list_new(4);
+    if (!s) return out;
+    if (!sep || sep->length == 0) {
+        JavStr *copy = jav_rt_str_from_len(s->data, s->length);
+        jav_rt_list_append(out, (int64_t)(uintptr_t)copy, JAV_TAG_STR);
+        jav_rt_str_release(copy);
+        return out;
+    }
+    const char *p = s->data;
+    const char *found;
+    while ((found = strstr(p, sep->data)) != NULL) {
+        JavStr *part = str_alloc_copy(p, (int64_t)(found - p));
+        jav_rt_list_append(out, (int64_t)(uintptr_t)part, JAV_TAG_STR);
+        jav_rt_str_release(part);
+        p = found + sep->length;
+    }
+    JavStr *last = str_alloc_copy(p, (int64_t)strlen(p));
+    jav_rt_list_append(out, (int64_t)(uintptr_t)last, JAV_TAG_STR);
+    jav_rt_str_release(last);
+    return out;
+}
+
+JavStr *jav_rt_str_join(JavList *items, JavStr *sep) {
+    if (!items || items->length == 0) return str_alloc_copy("", 0);
+    const char *sep_data = sep ? sep->data : "";
+    size_t sep_len = sep ? (size_t)sep->length : 0;
+    size_t cap = 64, len = 0;
+    char *buf = (char *)rt_malloc(cap);
+    for (int64_t i = 0; i < items->length; i++) {
+        if (i > 0 && sep_len > 0) sb_append(&buf, &len, &cap, sep_data, sep_len);
+        JavStr *part = jav_rt_format_value(items->items[i].bits, items->items[i].tag, 0);
+        sb_append(&buf, &len, &cap, part->data, (size_t)part->length);
+        jav_rt_str_release(part);
+    }
+    buf[len] = '\0';
+    JavStr *res = str_alloc_copy(buf, (int64_t)len);
+    free(buf);
+    return res;
+}
+
+/* ---------- Lists (GC-tracked) ---------- */
 
 JavList *jav_rt_list_new(int64_t capacity) {
     int64_t cap = capacity > 4 ? capacity : 4;
     JavList *list = (JavList *)rt_malloc(sizeof(JavList));
-    list->refcount = 1;
+    gc_track(&list->gc, JAV_TAG_LIST);
     list->length = 0;
     list->capacity = cap;
-    list->items = (JavBox *)rt_malloc(sizeof(JavBox) * (size_t)cap);
+    list->items = (JavBox *)rt_calloc((size_t)cap, sizeof(JavBox));
     record_alloc(JAV_TAG_LIST);
     return list;
 }
 
 JavList *jav_rt_list_retain(JavList *list) {
-    if (!list || list->refcount == JAV_IMMORTAL_REF) return list;
-    if (list->refcount <= 0) jav_rt_panic("Use-after-free detected on list retain.", "<native>", 0);
-    list->refcount++;
+    if (!list || list->gc.refcount == JAV_IMMORTAL_REF) return list;
+    if (list->gc.gc_state == GC_STATE_DYING) return list;
+    if (list->gc.refcount <= 0) jav_rt_panic("Use-after-free detected on list retain.", "<native>", 0);
+    list->gc.refcount++;
     return list;
 }
 
 void jav_rt_list_release(JavList *list) {
-    if (!list || list->refcount == JAV_IMMORTAL_REF) return;
-    if (list->refcount <= 0) jav_rt_panic("Double-free detected on list release.", "<native>", 0);
-    list->refcount--;
-    if (list->refcount == 0) {
+    if (!list || list->gc.refcount == JAV_IMMORTAL_REF) return;
+    if (list->gc.gc_state == GC_STATE_DYING) return;
+    if (list->gc.refcount <= 0) jav_rt_panic("Double-free detected on list release.", "<native>", 0);
+    list->gc.refcount--;
+    if (list->gc.refcount == 0) {
+        list->gc.gc_state = GC_STATE_DYING;
+        gc_untrack(&list->gc);
         for (int64_t i = 0; i < list->length; i++) {
             jav_rt_release_val(list->items[i].bits, list->items[i].tag);
         }
@@ -468,6 +792,7 @@ void jav_rt_list_release(JavList *list) {
 }
 
 void jav_rt_list_append(JavList *list, int64_t bits, int64_t tag) {
+    if (!list) return;
     if (list->length >= list->capacity) {
         list->capacity *= 2;
         list->items = (JavBox *)rt_realloc(list->items, sizeof(JavBox) * (size_t)list->capacity);
@@ -480,36 +805,41 @@ void jav_rt_list_append(JavList *list, int64_t bits, int64_t tag) {
 
 int64_t jav_rt_list_pop(JavList *list, int64_t expected_tag, const char *filename, int64_t line) {
     (void)expected_tag;
-    if (list->length == 0) jav_rt_panic("Cannot remove an item from an empty list.", filename, line);
+    if (!list || list->length == 0) {
+        jav_rt_panic_typed("IndexError", "Cannot remove an item from an empty list.", filename, line);
+        return 0;
+    }
     list->length--;
-    /* Transfers ownership out of list to caller (refcount stays balanced). */
     return list->items[list->length].bits;
 }
 
 int64_t jav_rt_list_len(JavList *list) { return list ? list->length : 0; }
 
 int64_t jav_rt_list_get(JavList *list, int64_t index, int64_t expected_tag, const char *filename, int64_t line) {
+    if (!list) { jav_rt_panic_typed("IndexError", "List is empty.", filename, line); return 0; }
     int64_t idx = index < 0 ? list->length + index : index;
     if (idx < 0 || idx >= list->length) {
         char buf[128];
         snprintf(buf, sizeof(buf), "Index %lld is out of range for length %lld.", (long long)index, (long long)list->length);
-        jav_rt_panic(buf, filename, line);
+        jav_rt_panic_typed("IndexError", buf, filename, line);
+        return 0;
     }
     JavBox item = list->items[idx];
     if (expected_tag == JAV_TAG_F64 && item.tag == JAV_TAG_I64) {
         return f64_to_bits((double)item.bits);
     }
-    /* Return +1 retained reference to satisfy ARC ownership rules. */
     jav_rt_retain_val(item.bits, item.tag);
     return item.bits;
 }
 
 void jav_rt_list_set(JavList *list, int64_t index, int64_t bits, int64_t tag, const char *filename, int64_t line) {
+    if (!list) { jav_rt_panic_typed("IndexError", "List is empty.", filename, line); return; }
     int64_t idx = index < 0 ? list->length + index : index;
     if (idx < 0 || idx >= list->length) {
         char buf[128];
         snprintf(buf, sizeof(buf), "List index %lld is out of range for length %lld.", (long long)index, (long long)list->length);
-        jav_rt_panic(buf, filename, line);
+        jav_rt_panic_typed("IndexError", buf, filename, line);
+        return;
     }
     jav_rt_retain_val(bits, tag);
     jav_rt_release_val(list->items[idx].bits, list->items[idx].tag);
@@ -518,9 +848,7 @@ void jav_rt_list_set(JavList *list, int64_t index, int64_t bits, int64_t tag, co
 }
 
 static int box_equals(JavBox a, JavBox b) {
-    if (a.tag == JAV_TAG_BOOL || b.tag == JAV_TAG_BOOL) {
-        return a.tag == b.tag && a.bits == b.bits;
-    }
+    if (a.tag == JAV_TAG_BOOL || b.tag == JAV_TAG_BOOL) return a.tag == b.tag && a.bits == b.bits;
     if (a.tag == b.tag) {
         if (a.tag == JAV_TAG_STR) return (int)jav_rt_str_eq((JavStr *)(uintptr_t)a.bits, (JavStr *)(uintptr_t)b.bits);
         if (a.tag == JAV_TAG_F64) return bits_to_f64(a.bits) == bits_to_f64(b.bits);
@@ -535,6 +863,7 @@ static int box_equals(JavBox a, JavBox b) {
 }
 
 int64_t jav_rt_list_contains(JavList *list, int64_t bits, int64_t tag) {
+    if (!list) return 0;
     JavBox needle = { tag, bits };
     for (int64_t i = 0; i < list->length; i++) {
         if (box_equals(list->items[i], needle)) return 1;
@@ -542,22 +871,20 @@ int64_t jav_rt_list_contains(JavList *list, int64_t bits, int64_t tag) {
     return 0;
 }
 
-/* ---------- Dictionaries (Open-Addressing FNV-1a Hash Table) ---------- */
+/* ---------- Dictionaries (Open-Addressing FNV-1a, Insertion Order, GC-tracked) ---------- */
 
-static void validate_dict_key(int64_t tag, const char *filename, int64_t line) {
+static int validate_dict_key(int64_t tag, const char *filename, int64_t line) {
     if (tag == JAV_TAG_NONE || tag == JAV_TAG_BOOL || tag == JAV_TAG_I64 || tag == JAV_TAG_F64 || tag == JAV_TAG_STR) {
-        return;
+        return 1;
     }
-    jav_rt_panic("Dictionary key must be text, number, decimal, bool, or nothing.", filename, line);
+    jav_rt_panic_typed("TypeError", "Dictionary key must be text, number, decimal, bool, or nothing.", filename, line);
+    return 0;
 }
 
 static JavHash fnv1a_bytes(const void *data, size_t len, uint64_t seed) {
     uint64_t h = 14695981039346656037ULL ^ seed;
     const uint8_t *p = (const uint8_t *)data;
-    for (size_t i = 0; i < len; i++) {
-        h ^= (uint64_t)p[i];
-        h *= 1099511628211ULL;
-    }
+    for (size_t i = 0; i < len; i++) { h ^= (uint64_t)p[i]; h *= 1099511628211ULL; }
     return h;
 }
 
@@ -566,35 +893,25 @@ static JavHash hash_key(JavBox key) {
         JavStr *s = (JavStr *)(uintptr_t)key.bits;
         return fnv1a_bytes(s->data, (size_t)s->length, 0x517cc1b727220a95ULL);
     }
-    if (key.tag == JAV_TAG_BOOL) {
-        /* Distinct hash seed from i64 so `true` and `1` never collide as equal keys! */
-        return fnv1a_bytes(&key.bits, sizeof(int64_t), 0x9e3779b97f4a7c15ULL);
-    }
+    if (key.tag == JAV_TAG_BOOL) return fnv1a_bytes(&key.bits, sizeof(int64_t), 0x9e3779b97f4a7c15ULL);
     if (key.tag == JAV_TAG_F64) {
         double d = bits_to_f64(key.bits);
-        if (d == 0.0) d = 0.0; /* normalize -0.0 */
+        if (d == 0.0) d = 0.0;
         int64_t norm = f64_to_bits(d);
         return fnv1a_bytes(&norm, sizeof(int64_t), 0x243f6a8885a308d3ULL);
     }
     return fnv1a_bytes(&key.bits, sizeof(int64_t), (uint64_t)key.tag * 0xbf58476d1ce4e5b9ULL);
 }
 
-static int64_t next_pow2(int64_t n) {
-    int64_t cap = 8;
-    while (cap < n) cap *= 2;
-    return cap;
-}
+static int64_t next_pow2(int64_t n) { int64_t cap = 8; while (cap < n) cap *= 2; return cap; }
 
 static int64_t dict_find_slot(JavDictEntry *entries, int64_t capacity, JavBox key, JavHash h) {
     int64_t mask = capacity - 1;
     int64_t idx = (int64_t)(h & (uint64_t)mask);
     int64_t first_tombstone = -1;
-
     while (1) {
         JavDictEntry *e = &entries[idx];
-        if (e->state == JAV_ENTRY_EMPTY) {
-            return first_tombstone >= 0 ? first_tombstone : idx;
-        }
+        if (e->state == JAV_ENTRY_EMPTY) return first_tombstone >= 0 ? first_tombstone : idx;
         if (e->state == JAV_ENTRY_TOMBSTONE) {
             if (first_tombstone < 0) first_tombstone = idx;
         } else if (e->hash == h && box_equals(e->key, key)) {
@@ -606,8 +923,7 @@ static int64_t dict_find_slot(JavDictEntry *entries, int64_t capacity, JavBox ke
 
 static void dict_resize(JavDict *dict, int64_t new_cap) {
     JavDictEntry *new_entries = (JavDictEntry *)rt_calloc((size_t)new_cap, sizeof(JavDictEntry));
-    int64_t new_head = -1;
-    int64_t new_tail = -1;
+    int64_t new_head = -1, new_tail = -1;
     for (int64_t old_idx = dict->head; old_idx >= 0; old_idx = dict->entries[old_idx].next) {
         if (dict->entries[old_idx].state != JAV_ENTRY_OCCUPIED) continue;
         JavDictEntry src = dict->entries[old_idx];
@@ -618,11 +934,8 @@ static void dict_resize(JavDict *dict, int64_t new_cap) {
         new_entries[slot].value = src.value;
         new_entries[slot].prev = new_tail;
         new_entries[slot].next = -1;
-        if (new_tail >= 0) {
-            new_entries[new_tail].next = slot;
-        } else {
-            new_head = slot;
-        }
+        if (new_tail >= 0) new_entries[new_tail].next = slot;
+        else new_head = slot;
         new_tail = slot;
     }
     free(dict->entries);
@@ -636,7 +949,7 @@ static void dict_resize(JavDict *dict, int64_t new_cap) {
 JavDict *jav_rt_dict_new(int64_t capacity) {
     int64_t cap = next_pow2(capacity > 8 ? capacity * 2 : 8);
     JavDict *dict = (JavDict *)rt_malloc(sizeof(JavDict));
-    dict->refcount = 1;
+    gc_track(&dict->gc, JAV_TAG_DICT);
     dict->length = 0;
     dict->tombstones = 0;
     dict->capacity = cap;
@@ -648,17 +961,21 @@ JavDict *jav_rt_dict_new(int64_t capacity) {
 }
 
 JavDict *jav_rt_dict_retain(JavDict *dict) {
-    if (!dict || dict->refcount == JAV_IMMORTAL_REF) return dict;
-    if (dict->refcount <= 0) jav_rt_panic("Use-after-free detected on dict retain.", "<native>", 0);
-    dict->refcount++;
+    if (!dict || dict->gc.refcount == JAV_IMMORTAL_REF) return dict;
+    if (dict->gc.gc_state == GC_STATE_DYING) return dict;
+    if (dict->gc.refcount <= 0) jav_rt_panic("Use-after-free detected on dict retain.", "<native>", 0);
+    dict->gc.refcount++;
     return dict;
 }
 
 void jav_rt_dict_release(JavDict *dict) {
-    if (!dict || dict->refcount == JAV_IMMORTAL_REF) return;
-    if (dict->refcount <= 0) jav_rt_panic("Double-free detected on dict release.", "<native>", 0);
-    dict->refcount--;
-    if (dict->refcount == 0) {
+    if (!dict || dict->gc.refcount == JAV_IMMORTAL_REF) return;
+    if (dict->gc.gc_state == GC_STATE_DYING) return;
+    if (dict->gc.refcount <= 0) jav_rt_panic("Double-free detected on dict release.", "<native>", 0);
+    dict->gc.refcount--;
+    if (dict->gc.refcount == 0) {
+        dict->gc.gc_state = GC_STATE_DYING;
+        gc_untrack(&dict->gc);
         jav_rt_dict_clear(dict);
         free(dict->entries);
         free(dict);
@@ -667,7 +984,7 @@ void jav_rt_dict_release(JavDict *dict) {
 }
 
 void jav_rt_dict_set(JavDict *dict, int64_t key_bits, int64_t key_tag, int64_t val_bits, int64_t val_tag, const char *filename, int64_t line) {
-    validate_dict_key(key_tag, filename, line);
+    if (!dict || !validate_dict_key(key_tag, filename, line)) return;
     if ((dict->length + dict->tombstones + 1) * 10 >= dict->capacity * 7) {
         int64_t new_cap = (dict->length * 2 >= dict->capacity) ? dict->capacity * 2 : dict->capacity;
         dict_resize(dict, new_cap);
@@ -676,7 +993,6 @@ void jav_rt_dict_set(JavDict *dict, int64_t key_bits, int64_t key_tag, int64_t v
     JavHash h = hash_key(key);
     int64_t slot = dict_find_slot(dict->entries, dict->capacity, key, h);
     JavDictEntry *e = &dict->entries[slot];
-
     if (e->state == JAV_ENTRY_OCCUPIED) {
         jav_rt_retain_val(val_bits, val_tag);
         jav_rt_release_val(e->value.bits, e->value.tag);
@@ -693,38 +1009,34 @@ void jav_rt_dict_set(JavDict *dict, int64_t key_bits, int64_t key_tag, int64_t v
         e->value.tag = val_tag;
         e->prev = dict->tail;
         e->next = -1;
-        if (dict->tail >= 0) {
-            dict->entries[dict->tail].next = slot;
-        } else {
-            dict->head = slot;
-        }
+        if (dict->tail >= 0) dict->entries[dict->tail].next = slot;
+        else dict->head = slot;
         dict->tail = slot;
         dict->length++;
     }
 }
 
 int64_t jav_rt_dict_get(JavDict *dict, int64_t key_bits, int64_t key_tag, int64_t expected_tag, const char *filename, int64_t line) {
-    validate_dict_key(key_tag, filename, line);
+    if (!dict || !validate_dict_key(key_tag, filename, line)) return 0;
     JavBox key = { key_tag, key_bits };
     JavHash h = hash_key(key);
     int64_t slot = dict_find_slot(dict->entries, dict->capacity, key, h);
     JavDictEntry *e = &dict->entries[slot];
     if (e->state != JAV_ENTRY_OCCUPIED) {
-        JavStr *ks = format_value_internal(key_bits, key_tag, 0);
+        JavStr *ks = jav_rt_format_value(key_bits, key_tag, 0);
         char buf[256];
         snprintf(buf, sizeof(buf), "Key not found in dictionary: %s", ks->data);
         jav_rt_str_release(ks);
-        jav_rt_panic(buf, filename, line);
+        jav_rt_panic_typed("KeyError", buf, filename, line);
+        return 0;
     }
-    if (expected_tag == JAV_TAG_F64 && e->value.tag == JAV_TAG_I64) {
-        return f64_to_bits((double)e->value.bits);
-    }
+    if (expected_tag == JAV_TAG_F64 && e->value.tag == JAV_TAG_I64) return f64_to_bits((double)e->value.bits);
     jav_rt_retain_val(e->value.bits, e->value.tag);
     return e->value.bits;
 }
 
 int64_t jav_rt_dict_contains(JavDict *dict, int64_t key_bits, int64_t key_tag, const char *filename, int64_t line) {
-    validate_dict_key(key_tag, filename, line);
+    if (!dict || !validate_dict_key(key_tag, filename, line)) return 0;
     JavBox key = { key_tag, key_bits };
     JavHash h = hash_key(key);
     int64_t slot = dict_find_slot(dict->entries, dict->capacity, key, h);
@@ -732,14 +1044,13 @@ int64_t jav_rt_dict_contains(JavDict *dict, int64_t key_bits, int64_t key_tag, c
 }
 
 int64_t jav_rt_dict_remove(JavDict *dict, int64_t key_bits, int64_t key_tag, const char *filename, int64_t line) {
-    validate_dict_key(key_tag, filename, line);
+    if (!dict || !validate_dict_key(key_tag, filename, line)) return 0;
     JavBox key = { key_tag, key_bits };
     JavHash h = hash_key(key);
     int64_t slot = dict_find_slot(dict->entries, dict->capacity, key, h);
     JavDictEntry *e = &dict->entries[slot];
     if (e->state != JAV_ENTRY_OCCUPIED) return 0;
-    int64_t prev_idx = e->prev;
-    int64_t next_idx = e->next;
+    int64_t prev_idx = e->prev, next_idx = e->next;
     if (prev_idx >= 0) dict->entries[prev_idx].next = next_idx;
     else dict->head = next_idx;
     if (next_idx >= 0) dict->entries[next_idx].prev = prev_idx;
@@ -756,6 +1067,7 @@ int64_t jav_rt_dict_remove(JavDict *dict, int64_t key_bits, int64_t key_tag, con
 }
 
 void jav_rt_dict_clear(JavDict *dict) {
+    if (!dict) return;
     for (int64_t i = 0; i < dict->capacity; i++) {
         if (dict->entries[i].state == JAV_ENTRY_OCCUPIED) {
             jav_rt_release_val(dict->entries[i].key.bits, dict->entries[i].key.tag);
@@ -775,7 +1087,8 @@ void jav_rt_dict_clear(JavDict *dict) {
 int64_t jav_rt_dict_len(JavDict *dict) { return dict ? dict->length : 0; }
 
 JavList *jav_rt_dict_keys(JavDict *dict) {
-    JavList *out = jav_rt_list_new(dict->length);
+    JavList *out = jav_rt_list_new(dict ? dict->length : 0);
+    if (!dict) return out;
     for (int64_t idx = dict->head; idx >= 0; idx = dict->entries[idx].next) {
         if (dict->entries[idx].state == JAV_ENTRY_OCCUPIED) {
             jav_rt_list_append(out, dict->entries[idx].key.bits, dict->entries[idx].key.tag);
@@ -785,7 +1098,8 @@ JavList *jav_rt_dict_keys(JavDict *dict) {
 }
 
 JavList *jav_rt_dict_values(JavDict *dict) {
-    JavList *out = jav_rt_list_new(dict->length);
+    JavList *out = jav_rt_list_new(dict ? dict->length : 0);
+    if (!dict) return out;
     for (int64_t idx = dict->head; idx >= 0; idx = dict->entries[idx].next) {
         if (dict->entries[idx].state == JAV_ENTRY_OCCUPIED) {
             jav_rt_list_append(out, dict->entries[idx].value.bits, dict->entries[idx].value.tag);
@@ -794,16 +1108,293 @@ JavList *jav_rt_dict_values(JavDict *dict) {
     return out;
 }
 
+/* ---------- Mutable Cells & Closures (GC-tracked) ---------- */
+
+JavCell *jav_rt_cell_new(int64_t bits, int64_t tag) {
+    JavCell *cell = (JavCell *)rt_malloc(sizeof(JavCell));
+    gc_track(&cell->gc, JAV_TAG_CELL);
+    jav_rt_retain_val(bits, tag);
+    cell->value.bits = bits;
+    cell->value.tag = tag;
+    record_alloc(JAV_TAG_CELL);
+    return cell;
+}
+
+JavCell *jav_rt_cell_retain(JavCell *cell) {
+    if (!cell || cell->gc.gc_state == GC_STATE_DYING) return cell;
+    if (cell->gc.refcount <= 0) jav_rt_panic("Use-after-free detected on cell retain.", "<native>", 0);
+    cell->gc.refcount++;
+    return cell;
+}
+
+void jav_rt_cell_release(JavCell *cell) {
+    if (!cell || cell->gc.gc_state == GC_STATE_DYING) return;
+    if (cell->gc.refcount <= 0) jav_rt_panic("Double-free detected on cell release.", "<native>", 0);
+    cell->gc.refcount--;
+    if (cell->gc.refcount == 0) {
+        cell->gc.gc_state = GC_STATE_DYING;
+        gc_untrack(&cell->gc);
+        jav_rt_release_val(cell->value.bits, cell->value.tag);
+        free(cell);
+        record_free(JAV_TAG_CELL);
+    }
+}
+
+void jav_rt_cell_set(JavCell *cell, int64_t bits, int64_t tag) {
+    if (!cell) return;
+    jav_rt_retain_val(bits, tag);
+    jav_rt_release_val(cell->value.bits, cell->value.tag);
+    cell->value.bits = bits;
+    cell->value.tag = tag;
+}
+
+int64_t jav_rt_cell_get(JavCell *cell) {
+    if (!cell) return 0;
+    jav_rt_retain_val(cell->value.bits, cell->value.tag);
+    return cell->value.bits;
+}
+
+JavClosure *jav_rt_closure_new(void *fn_ptr, int64_t env_len) {
+    JavClosure *cl = (JavClosure *)rt_malloc(sizeof(JavClosure));
+    gc_track(&cl->gc, JAV_TAG_CLOSURE);
+    cl->fn_ptr = fn_ptr;
+    cl->env_len = env_len > 0 ? env_len : 0;
+    cl->env = cl->env_len > 0 ? (JavBox *)rt_calloc((size_t)cl->env_len, sizeof(JavBox)) : NULL;
+    record_alloc(JAV_TAG_CLOSURE);
+    return cl;
+}
+
+JavClosure *jav_rt_closure_retain(JavClosure *cl) {
+    if (!cl || cl->gc.gc_state == GC_STATE_DYING) return cl;
+    if (cl->gc.refcount <= 0) jav_rt_panic("Use-after-free detected on closure retain.", "<native>", 0);
+    cl->gc.refcount++;
+    return cl;
+}
+
+void jav_rt_closure_release(JavClosure *cl) {
+    if (!cl || cl->gc.gc_state == GC_STATE_DYING) return;
+    if (cl->gc.refcount <= 0) jav_rt_panic("Double-free detected on closure release.", "<native>", 0);
+    cl->gc.refcount--;
+    if (cl->gc.refcount == 0) {
+        cl->gc.gc_state = GC_STATE_DYING;
+        gc_untrack(&cl->gc);
+        for (int64_t i = 0; i < cl->env_len; i++) {
+            jav_rt_release_val(cl->env[i].bits, cl->env[i].tag);
+        }
+        free(cl->env);
+        free(cl);
+        record_free(JAV_TAG_CLOSURE);
+    }
+}
+
+void jav_rt_closure_set_env(JavClosure *cl, int64_t index, int64_t bits, int64_t tag) {
+    if (!cl || index < 0 || index >= cl->env_len) return;
+    jav_rt_retain_val(bits, tag);
+    jav_rt_release_val(cl->env[index].bits, cl->env[index].tag);
+    cl->env[index].bits = bits;
+    cl->env[index].tag = tag;
+}
+
+int64_t jav_rt_closure_get_env(JavClosure *cl, int64_t index) {
+    if (!cl || index < 0 || index >= cl->env_len) return 0;
+    jav_rt_retain_val(cl->env[index].bits, cl->env[index].tag);
+    return cl->env[index].bits;
+}
+
+void *jav_rt_closure_fn_ptr(JavClosure *cl) { return cl ? cl->fn_ptr : NULL; }
+
+/* ---------- Bacon-Rajan Trial-Deletion Cycle Garbage Collector ---------- */
+
+static JavGCHeader *box_as_gc(JavBox b) {
+    if (b.bits == 0) return NULL;
+    if (b.tag == JAV_TAG_LIST || b.tag == JAV_TAG_DICT || b.tag == JAV_TAG_CLOSURE || b.tag == JAV_TAG_CELL) {
+        return (JavGCHeader *)(uintptr_t)b.bits;
+    }
+    return NULL;
+}
+
+typedef void (*gc_visit_fn)(JavGCHeader *child, void *ctx);
+
+static void gc_visit_children(JavGCHeader *hdr, gc_visit_fn fn, void *ctx) {
+    if (hdr->gc_kind == JAV_TAG_LIST) {
+        JavList *list = (JavList *)hdr;
+        for (int64_t i = 0; i < list->length; i++) {
+            JavGCHeader *c = box_as_gc(list->items[i]);
+            if (c) fn(c, ctx);
+        }
+    } else if (hdr->gc_kind == JAV_TAG_DICT) {
+        JavDict *dict = (JavDict *)hdr;
+        for (int64_t idx = dict->head; idx >= 0; idx = dict->entries[idx].next) {
+            if (dict->entries[idx].state != JAV_ENTRY_OCCUPIED) continue;
+            JavGCHeader *cv = box_as_gc(dict->entries[idx].value);
+            if (cv) fn(cv, ctx);
+        }
+    } else if (hdr->gc_kind == JAV_TAG_CLOSURE) {
+        JavClosure *cl = (JavClosure *)hdr;
+        for (int64_t i = 0; i < cl->env_len; i++) {
+            JavGCHeader *ce = box_as_gc(cl->env[i]);
+            if (ce) fn(ce, ctx);
+        }
+    } else if (hdr->gc_kind == JAV_TAG_CELL) {
+        JavCell *cell = (JavCell *)hdr;
+        JavGCHeader *cv = box_as_gc(cell->value);
+        if (cv) fn(cv, ctx);
+    }
+}
+
+static void gc_subtract_cb(JavGCHeader *child, void *ctx) {
+    (void)ctx;
+    if (child->gc_state != GC_STATE_DYING) child->gc_refs--;
+}
+
+typedef struct GCMarkQueue {
+    JavGCHeader **items;
+    int64_t len;
+    int64_t cap;
+} GCMarkQueue;
+
+static void gc_mark_cb(JavGCHeader *child, void *ctx) {
+    GCMarkQueue *q = (GCMarkQueue *)ctx;
+    if (child->gc_state == GC_STATE_NORMAL) {
+        child->gc_state = GC_STATE_LIVE;
+        if (q->len >= q->cap) {
+            q->cap *= 2;
+            q->items = (JavGCHeader **)rt_realloc(q->items, sizeof(JavGCHeader *) * (size_t)q->cap);
+        }
+        q->items[q->len++] = child;
+    }
+}
+
+int64_t jav_rt_gc_collect(void) {
+    if (!g_gc_enabled || g_gc_in_progress || g_gc_candidates == 0) return 0;
+    g_gc_in_progress = 1;
+    double t0 = now_ms();
+
+    /* Pass 1: copy refcount -> gc_refs and trial-subtract internal candidate edges */
+    for (JavGCHeader *h = g_gc_head; h; h = h->gc_next) {
+        h->gc_refs = h->refcount;
+        h->gc_state = GC_STATE_NORMAL;
+    }
+    for (JavGCHeader *h = g_gc_head; h; h = h->gc_next) {
+        gc_visit_children(h, gc_subtract_cb, NULL);
+    }
+
+    /* Pass 2: BFS-mark all candidates with external references (gc_refs > 0) as LIVE */
+    GCMarkQueue q = { (JavGCHeader **)rt_malloc(sizeof(JavGCHeader *) * 64), 0, 64 };
+    for (JavGCHeader *h = g_gc_head; h; h = h->gc_next) {
+        if (h->gc_refs > 0 && h->gc_state == GC_STATE_NORMAL) {
+            h->gc_state = GC_STATE_LIVE;
+            if (q.len >= q.cap) {
+                q.cap *= 2;
+                q.items = (JavGCHeader **)rt_realloc(q.items, sizeof(JavGCHeader *) * (size_t)q.cap);
+            }
+            q.items[q.len++] = h;
+        }
+    }
+    for (int64_t i = 0; i < q.len; i++) {
+        gc_visit_children(q.items[i], gc_mark_cb, &q);
+    }
+    free(q.items);
+
+    /* Pass 3: collect unreachable cyclic garbage safely */
+    int64_t garbage_count = 0;
+    JavGCHeader **garbage = NULL;
+    for (JavGCHeader *h = g_gc_head; h; h = h->gc_next) {
+        if (h->gc_state == GC_STATE_NORMAL) garbage_count++;
+    }
+
+    if (garbage_count > 0) {
+        garbage = (JavGCHeader **)rt_malloc(sizeof(JavGCHeader *) * (size_t)garbage_count);
+        int64_t gi = 0;
+        for (JavGCHeader *h = g_gc_head; h; h = h->gc_next) {
+            if (h->gc_state == GC_STATE_NORMAL) {
+                h->gc_state = GC_STATE_DYING;
+                garbage[gi++] = h;
+            }
+        }
+        /* Untrack all dying objects before releasing any non-cyclic leaf references (e.g. JavStr) */
+        for (int64_t i = 0; i < garbage_count; i++) {
+            gc_untrack(garbage[i]);
+        }
+        /* Release non-dying children (strings) safely; dying cycles are skipped via GC_STATE_DYING */
+        for (int64_t i = 0; i < garbage_count; i++) {
+            JavGCHeader *h = garbage[i];
+            if (h->gc_kind == JAV_TAG_LIST) {
+                JavList *list = (JavList *)h;
+                for (int64_t k = 0; k < list->length; k++) {
+                    if (list->items[k].tag == JAV_TAG_STR) jav_rt_str_release((JavStr *)(uintptr_t)list->items[k].bits);
+                }
+                free(list->items);
+                free(list);
+                record_free(JAV_TAG_LIST);
+            } else if (h->gc_kind == JAV_TAG_DICT) {
+                JavDict *dict = (JavDict *)h;
+                for (int64_t idx = dict->head; idx >= 0; idx = dict->entries[idx].next) {
+                    if (dict->entries[idx].state != JAV_ENTRY_OCCUPIED) continue;
+                    if (dict->entries[idx].key.tag == JAV_TAG_STR) jav_rt_str_release((JavStr *)(uintptr_t)dict->entries[idx].key.bits);
+                    if (dict->entries[idx].value.tag == JAV_TAG_STR) jav_rt_str_release((JavStr *)(uintptr_t)dict->entries[idx].value.bits);
+                }
+                free(dict->entries);
+                free(dict);
+                record_free(JAV_TAG_DICT);
+            } else if (h->gc_kind == JAV_TAG_CLOSURE) {
+                JavClosure *cl = (JavClosure *)h;
+                for (int64_t k = 0; k < cl->env_len; k++) {
+                    if (cl->env[k].tag == JAV_TAG_STR) jav_rt_str_release((JavStr *)(uintptr_t)cl->env[k].bits);
+                }
+                free(cl->env);
+                free(cl);
+                record_free(JAV_TAG_CLOSURE);
+            } else if (h->gc_kind == JAV_TAG_CELL) {
+                JavCell *cell = (JavCell *)h;
+                if (cell->value.tag == JAV_TAG_STR) jav_rt_str_release((JavStr *)(uintptr_t)cell->value.bits);
+                free(cell);
+                record_free(JAV_TAG_CELL);
+            }
+        }
+        free(garbage);
+    }
+
+    /* Reset surviving live candidates to NORMAL */
+    for (JavGCHeader *h = g_gc_head; h; h = h->gc_next) {
+        h->gc_state = GC_STATE_NORMAL;
+        h->gc_refs = 0;
+    }
+
+    double elapsed = now_ms() - t0;
+    g_gc_cycles++;
+    g_gc_collected += garbage_count;
+    g_gc_last_ms = elapsed;
+    g_gc_total_ms += elapsed;
+    g_gc_in_progress = 0;
+    return garbage_count;
+}
+
+JavGCStats jav_rt_gc_stats(void) {
+    JavGCStats st = {
+        g_gc_enabled,
+        g_gc_cycles,
+        g_gc_candidates,
+        g_gc_collected,
+        g_gc_last_ms,
+        g_gc_total_ms,
+    };
+    return st;
+}
+
+void jav_rt_gc_enable(void)  { g_gc_enabled = 1; }
+void jav_rt_gc_disable(void) { g_gc_enabled = 0; }
+
 /* ---------- I/O ---------- */
 
 void jav_rt_show_item(int64_t bits, int64_t tag) {
-    JavStr *s = format_value_internal(bits, tag, 0);
+    JavStr *s = jav_rt_format_value(bits, tag, 0);
     fwrite(s->data, 1, (size_t)s->length, stdout);
     jav_rt_str_release(s);
 }
 
 void jav_rt_show_sep(void) { fputc(' ', stdout); }
-void jav_rt_show_nl(void) { fputc('\n', stdout); fflush(stdout); }
+void jav_rt_show_nl(void)  { fputc('\n', stdout); fflush(stdout); }
 
 JavStr *jav_rt_ask(JavStr *prompt) {
     if (prompt && prompt->length > 0) {

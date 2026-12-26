@@ -80,9 +80,30 @@ class IROp(str, Enum):
     DICT_KEYS = "dict.keys"       # dst(list) = keys(dict)
     DICT_VALUES = "dict.values"   # dst(list) = values(dict)
 
-    # Reference counting (explicit ownership management for STR/LIST/DICT)
+    # Reference counting & trial-deletion cycle GC
     RETAIN = "retain"
     RELEASE = "release"
+    GC_COLLECT = "gc.collect"     # dst(i64) = collected cycle object count
+
+    # Exception handling (explicit checked state; zero setjmp/longjmp)
+    TRY_PUSH = "try.push"
+    TRY_POP = "try.pop"
+    CHECK_EXC = "exc.check"       # if jav_rt_exc_has() -> jump extra (catch/cleanup label)
+    EXC_TAKE = "exc.take"         # dst(str) = message; clears active exception
+    EXC_THROW = "exc.throw"       # set exception (msg_slot, extra=(exc_type, filename))
+    EXC_RETHROW = "exc.rethrow"
+
+    # Closures & mutable capture cells
+    CELL_NEW = "cell.new"         # dst(cell) = new_cell(val, val_type)
+    CELL_SET = "cell.set"         # cell_set(cell, val, val_type)
+    CELL_GET = "cell.get"         # dst(val_type) = cell_get(cell)
+    CLOSURE_NEW = "closure.new"   # dst(closure) = new_closure(fn_name, env_len)
+    CLOSURE_SET_ENV = "closure.set_env"
+    CLOSURE_GET_ENV = "closure.get_env"
+    CALL_CLOSURE = "call.closure" # dst = call closure(closure_slot, user_args...)
+
+    # Native standard library call (`math`, `files`, `json`)
+    STDLIB_CALL = "stdlib.call"   # extra = NativeStdlibFn
 
     # Calls, output, errors
     CALL = "call"                 # dst = call fn_name(args...)

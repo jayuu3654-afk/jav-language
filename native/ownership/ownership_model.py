@@ -35,6 +35,13 @@ OWNED_PRODUCER_OPS: frozenset[IROp] = frozenset(
         IROp.DICT_GET,
         IROp.DICT_KEYS,
         IROp.DICT_VALUES,
+        IROp.EXC_TAKE,
+        IROp.CELL_NEW,
+        IROp.CELL_GET,
+        IROp.CLOSURE_NEW,
+        IROp.CLOSURE_GET_ENV,
+        IROp.CALL_CLOSURE,
+        IROp.STDLIB_CALL,
         IROp.CALL,
     }
 )

@@ -41,6 +41,7 @@ Usage:
   python jav.py run <file.jav> --engine vm   Run using the JAV Bytecode VM
   python jav.py run <file.jav> --engine native
                                              Compile natively and run executable
+  python jav.py build <file.jav> [-o <exe>]  Build a standalone native executable (default: native)
   python jav.py run <file.jbc>               Verify and execute compiled bytecode
   python jav.py compile <file.jav> [--output <out.jbc>] [--optimize]
                                              Compile JAV source to .jbc bytecode
@@ -54,8 +55,8 @@ Usage:
   python jav.py verify <file.jbc>            Verify a .jbc bytecode file
   python jav.py memory [--stats|--objects|--gc|--limits]
                                              Inspect logical JAV heap and GC
-  python jav.py memory --native [--stats|--leaks|--objects]
-                                             Run native ARC memory diagnostics
+  python jav.py memory --native [--stats|--leaks|--gc|--gc-stats|--objects]
+                                             Run native ARC & cycle GC diagnostics
   python jav.py check <file.jav>             Check syntax without running
   python jav.py tokens <file.jav>            Print tokens produced by the lexer
   python jav.py ast <file.jav>               Print the parsed AST
@@ -70,7 +71,7 @@ Usage:
   python jav.py list                         List installed packages
   python jav.py update [<pkg>]               Update installed local package(s)
   python jav.py version                      Show version information
-  python jav.py help                         Show this help message
+  python jav.py help [<command>]             Show general or command-specific help
 
 Options:
   --debug                                    Show full Python traceback on errors
@@ -327,21 +328,83 @@ def cmd_targets() -> int:
     return 0
 
 
+_COMMAND_HELP: dict[str, str] = {
+    "run": (
+        "Usage: jav run <file.jav> [--engine interpreter|vm|native] [-O0|-O1|-O2] [--no-regalloc]\n"
+        "Run a JAV program or verified .jbc bytecode file.\n"
+        "Examples:\n"
+        "  jav run hello.jav\n"
+        "  jav run hello.jav --engine native -O2\n"
+        "  jav run hello.jav --engine vm --optimize"
+    ),
+    "build": (
+        "Usage: jav build <file.jav> [-o <output>] [-O0|-O1|-O2] [--no-regalloc] [--debug]\n"
+        "Build a standalone native ELF64 executable (default target: native).\n"
+        "Examples:\n"
+        "  jav build hello.jav\n"
+        "  jav build app.jav -o my_app -O2"
+    ),
+    "test": (
+        "Usage: jav test [<file_or_dir>] [--verbose]\n"
+        "Discover and run native JAV test blocks.\n"
+        "Examples:\n"
+        "  jav test\n"
+        "  jav test myfile.jav --verbose"
+    ),
+    "check": (
+        "Usage: jav check <file.jav>\n"
+        "Check JAV syntax without running the program.\n"
+        "Example:\n"
+        "  jav check app.jav"
+    ),
+    "format": (
+        "Usage: jav format <file_or_dir> [--check | --write]\n"
+        "Format JAV code consistently while preserving comments.\n"
+        "Examples:\n"
+        "  jav format app.jav\n"
+        "  jav format app.jav --write"
+    ),
+    "memory": (
+        "Usage:\n"
+        "  jav memory [--stats|--objects|--gc|--limits]\n"
+        "  jav memory --native [--stats|--leaks|--gc|--gc-stats|--objects]\n"
+        "Inspect Python-hosted logical heap or native ABI v3 ARC + cycle GC diagnostics."
+    ),
+}
+
+
+def cmd_help(args: list[str]) -> int:
+    """Handle `jav help` and `jav help <command>`."""
+    if not args:
+        print(HELP_TEXT.rstrip())
+        return 0
+    topic = args[0].lower()
+    if topic in _COMMAND_HELP:
+        print(_COMMAND_HELP[topic])
+        return 0
+    print(f"No detailed help found for '{topic}'. Showing general help:\n", file=sys.stderr)
+    print(HELP_TEXT.rstrip())
+    return 1
+
+
 def cmd_memory(args: list[str]) -> int:
-    """Handle `jav memory [--stats|--objects|--gc|--limits]` and `--native [--stats|--leaks|--objects]`."""
+    """Handle `jav memory [--stats|--objects|--gc|--limits]` and `--native [--stats|--leaks|--gc|--gc-stats|--objects]`."""
     if "--native" in args:
         import os as _os
         import subprocess as _sp
         import tempfile as _tf
 
-        show_stats = "--stats" in args or not any(f in args for f in ("--leaks", "--objects"))
+        show_stats = "--stats" in args or not any(f in args for f in ("--leaks", "--objects", "--gc", "--gc-stats"))
         show_leaks = "--leaks" in args
+        show_gc = "--gc" in args or "--gc-stats" in args
         show_objects = "--objects" in args
         diag_source = (
             'set msg to "jav" + "-native"\n'
             'set items to [1, 2, 3]\n'
             'append with items, 4\n'
             'set user to {"name": "Javed", "score": 42}\n'
+            'set cyc to []\n'
+            'append with cyc, cyc\n'
             'set i to 0\n'
             'while i < 50\n'
             '    set tmp to "iter-" + to_text(i)\n'
@@ -359,15 +422,17 @@ def cmd_memory(args: list[str]) -> int:
                 env["JAV_RT_REPORT_STATS"] = "1"
             if show_leaks:
                 env["JAV_RT_REPORT_LEAKS"] = "1"
+            if show_gc:
+                env["JAV_RT_REPORT_GC_STATS"] = "1"
             proc = _sp.run([str(build.executable_path)], capture_output=True, text=True, env=env, timeout=15)
-            print("JAV Native Runtime Memory Diagnostic (ABI v2):")
+            print(f"JAV Native Runtime Memory Diagnostic (ABI v{build.abi_version}):")
             print("  NOTE: Distinct from Python logical heap and static .rodata literals.")
             print(f"  Executable: {build.executable_path.name} ({build.size_bytes} bytes)")
             print(f"  Exit code:  {proc.returncode}")
             if proc.stderr.strip():
                 print(proc.stderr.strip())
             if show_objects:
-                print("  Tracked native object categories: JavStr (dynamic), JavList, JavDict")
+                print("  Tracked native object categories: JavStr (dynamic), JavList, JavDict, JavClosure, JavCell")
                 print("  Untracked static literals live in .rodata (JAV_IMMORTAL_REF).")
             if show_leaks and "live=0" not in proc.stderr and "Live objects:      0 " not in proc.stderr:
                 print("  WARNING: Native runtime reported live allocations at shutdown!")
@@ -733,8 +798,19 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if command in ("help", "--help", "-h"):
-        print(HELP_TEXT.rstrip())
-        return 0
+        return cmd_help(rest)
+
+    if command == "build":
+        if not rest:
+            print(
+                "Error: Missing source file path for 'build'.\n\nSuggestion: Run like: jav build hello.jav",
+                file=sys.stderr,
+            )
+            return 1
+        build_args = list(rest)
+        if "--target" not in build_args:
+            build_args.extend(["--target", "native"])
+        return cmd_compile(build_args, debug=debug, optimize=optimize, opt_level=opt_level, use_regalloc=use_regalloc)
 
     if command == "repl":
         return start_repl(debug=debug)

@@ -178,10 +178,9 @@ def test_ir_verifier_rejects_malformed_ir() -> None:
 
 def test_unsupported_features_report_explicit_error(tmp_path: Path) -> None:
     unsupported_samples = [
-        'import math\nshow math.sqrt(4)\n',
-        'try\n    fail "x"\ncatch e\n    show e\nend\n',
+        'import http\nshow http.get("http://example.com")\n',
         'async function f\n    return 1\nend\n',
-        'function outer(x)\n    function inner(y)\n        return x + y\n    end\n    return 1\nend\n',
+        'let x = 1\nexpect x to_equal 1\n',
     ]
     for idx, src in enumerate(unsupported_samples):
         f = tmp_path / f"unsup_{idx}.jav"

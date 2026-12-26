@@ -112,3 +112,18 @@ def verify_ir_module(module: IRModule) -> None:
                             filename=module.filename,
                             line=instr.line,
                         )
+                elif instr.op == IROp.CHECK_EXC:
+                    if str(instr.extra) not in bmap:
+                        raise JavIRVerificationError(
+                            f"CHECK_EXC target block '{instr.extra}' does not exist in '{fn.name}'.",
+                            filename=module.filename,
+                            line=instr.line,
+                        )
+                elif instr.op == IROp.CLOSURE_NEW:
+                    fn_name = instr.extra[0] if isinstance(instr.extra, tuple) else str(instr.extra)
+                    if fn_name not in fn_map:
+                        raise JavIRVerificationError(
+                            f"CLOSURE_NEW targets unknown IR function '{fn_name}'.",
+                            filename=module.filename,
+                            line=instr.line,
+                        )

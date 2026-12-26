@@ -93,6 +93,69 @@ while i is below 1000
 end
 show i
 """,
+    "cycle_gc_500": """
+set i to 0
+while i is below 500
+    set a to []
+    append with a, a
+    set d to {}
+    set d["self"] to d
+    set i to i + 1
+end
+show i
+""",
+    "exceptions_1k": """
+set caught to 0
+set i to 0
+while i is below 1000
+    try
+        if i % 2 is equal to 0
+            fail "e"
+        end
+    catch err
+        set caught to caught + 1
+    end
+    set i to i + 1
+end
+show caught
+""",
+    "closures_5k": """
+function make_adder(x as number)
+    function add(y as number) -> number
+        return x + y
+    end
+    return add
+end
+set add7 to make_adder(7)
+set acc to 0
+set i to 0
+while i is below 5000
+    set acc to add7(acc % 100)
+    set i to i + 1
+end
+show acc
+""",
+    "float_loop_10k": """
+set s to 0.0
+set i to 0
+while i is below 10000
+    set x to 1.25 * 2.5
+    set y to x + 0.5
+    set s to s + y
+    set i to i + 1
+end
+show s
+""",
+    "math_5k": """
+import math
+set s to 0.0
+set i to 1
+while i is below 5000
+    set s to s + math.sqrt(i) + math.sin(i)
+    set i to i + 1
+end
+show math.floor(s)
+""",
 }
 
 MODULE_HELPER = """

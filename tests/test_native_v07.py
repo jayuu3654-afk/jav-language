@@ -66,7 +66,7 @@ def _run_all_three(
     env["JAV_RT_REPORT_LEAKS"] = "1"
     proc = subprocess.run([str(build.executable_path)], capture_output=True, text=True, env=env, timeout=20)
     assert proc.returncode == 0, f"Native failed:\nstdout={proc.stdout}\nstderr={proc.stderr}"
-    assert "live=0 (str=0, list=0, dict=0)" in proc.stderr, f"Leak reported:\n{proc.stderr}"
+    assert "live=0 (str=0, list=0, dict=0" in proc.stderr, f"Leak reported:\n{proc.stderr}"
     assert "addresssanitizer" not in proc.stderr.lower()
     assert "leaksanitizer" not in proc.stderr.lower()
 
@@ -320,7 +320,7 @@ show mid.triple_plus_one(10)
     assert proc.stdout == "init:base\ninit:mid\ninit:main\n31\n"
 
     meta = json.loads(build.metadata_path.read_text(encoding="utf-8"))
-    assert meta["abi_version"] == 2
+    assert meta["abi_version"] == 3
     assert meta["arc_enabled"] is True
     assert meta["modules"] == ["base", "mid", "main"]
 
@@ -435,11 +435,11 @@ def test_cli_v07_memory_native_and_flags(tmp_path: Path) -> None:
 
     ver = cli("version")
     assert ver.returncode == 0
-    assert "0.7.0" in ver.stdout
+    assert "0.8.0" in ver.stdout
 
     mem = cli("memory", "--native", "--stats", "--leaks", "--objects")
     assert mem.returncode == 0, mem.stderr
-    assert "ABI v2" in mem.stdout
+    assert "ABI v3" in mem.stdout
     assert "Live objects:      0" in mem.stdout
     assert "WARNING:" not in mem.stdout
 
@@ -468,7 +468,7 @@ def test_c_runtime_dict_remove_clear_tombstones_and_double_free_asan(tmp_path: P
 
 int main(int argc, char **argv) {
     jav_rt_init();
-    assert(jav_rt_abi_version() == 2);
+    assert(jav_rt_abi_version() == 3);
 
     if (argc > 1 && strcmp(argv[1], "double_free") == 0) {
         JavStr *s = jav_rt_str_from_cstr("boom");

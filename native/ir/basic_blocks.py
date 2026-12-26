@@ -21,10 +21,16 @@ class BasicBlock:
     def successors(self) -> list[str]:
         if not self.instructions:
             return []
+        succs: list[str] = []
+        for ins in self.instructions:
+            if ins.op == IROp.CHECK_EXC and ins.extra is not None:
+                lbl = str(ins.extra)
+                if lbl not in succs:
+                    succs.append(lbl)
         last = self.instructions[-1]
         if last.op == IROp.JUMP:
-            return [str(last.extra)]
-        if last.op == IROp.BRANCH:
+            succs.append(str(last.extra))
+        elif last.op == IROp.BRANCH:
             then_lbl, else_lbl = last.extra
-            return [str(then_lbl), str(else_lbl)]
-        return []
+            succs.extend([str(then_lbl), str(else_lbl)])
+        return succs

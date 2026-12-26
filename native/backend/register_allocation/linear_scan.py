@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from native.backend.register_allocation.float_linear_scan import allocate_float_registers
 from native.backend.register_allocation.live_intervals import LiveInterval, compute_live_intervals
 from native.backend.register_allocation.register_classes import ALLOCATABLE_GP_REGS, RESERVED_REGS
 from native.diagnostics import JavIRVerificationError
@@ -13,11 +14,13 @@ from native.ir.types import IRType
 
 @dataclass
 class RegAllocResult:
-    """Mapping from IR virtual slots to physical callee-saved registers or spill stack slots."""
+    """Mapping from IR virtual slots to GP/XMM registers or stack spill slots."""
 
     slot_to_reg: dict[int, str] = field(default_factory=dict)
+    slot_to_xmm: dict[int, str] = field(default_factory=dict)
     slot_to_spill: dict[int, int] = field(default_factory=dict)  # slot -> spill index (0, 1, ...)
     used_callee_regs: list[str] = field(default_factory=list)
+    used_xmm_regs: list[str] = field(default_factory=list)
     spill_count: int = 0
     intervals: list[LiveInterval] = field(default_factory=list)
 
@@ -77,9 +80,18 @@ def allocate_registers(fn: IRFunction, *, enabled: bool = True) -> RegAllocResul
                 result.slot_to_spill[iv.slot] = next_spill
                 next_spill += 1
 
-    # Ensure every slot in `fn` has a valid location (even never-referenced slots)
+    # Allocate SSE2 registers for non-call-crossing `f64` intervals
+    flt_alloc = allocate_float_registers(fn, enabled=enabled)
+    result.slot_to_xmm = dict(flt_alloc.slot_to_xmm)
+    result.used_xmm_regs = list(flt_alloc.used_xmm_regs)
+
+    # Ensure every non-register slot in `fn` has a valid spill slot
     for slot in fn.slots:
-        if slot.index not in result.slot_to_reg and slot.index not in result.slot_to_spill:
+        if (
+            slot.index not in result.slot_to_reg
+            and slot.index not in result.slot_to_xmm
+            and slot.index not in result.slot_to_spill
+        ):
             result.slot_to_spill[slot.index] = next_spill
             next_spill += 1
 
