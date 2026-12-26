@@ -251,6 +251,35 @@ def _eliminate_unreachable_blocks(fn: IRFunction) -> None:
     fn.blocks = [b for b in fn.blocks if b.label in reachable]
 
 
+# Never drop or reorder side-effecting / ARC / container ops during optimization.
+_NEVER_REMOVE_OPS: frozenset[IROp] = frozenset(
+    {
+        IROp.RETAIN,
+        IROp.RELEASE,
+        IROp.DICT_NEW,
+        IROp.DICT_SET,
+        IROp.DICT_GET,
+        IROp.DICT_REMOVE,
+        IROp.DICT_CLEAR,
+        IROp.DICT_CONTAINS,
+        IROp.DICT_LEN,
+        IROp.DICT_KEYS,
+        IROp.DICT_VALUES,
+        IROp.LIST_NEW,
+        IROp.LIST_APPEND,
+        IROp.LIST_POP,
+        IROp.LIST_SET,
+        IROp.CALL,
+        IROp.SHOW_ITEM,
+        IROp.SHOW_SEP,
+        IROp.SHOW_NL,
+        IROp.ASK,
+        IROp.CHECK_REPEAT,
+        IROp.PANIC,
+    }
+)
+
+
 def _remove_dead_pure_defs(fn: IRFunction) -> None:
     """Remove pure `CONST` / `COPY` instructions whose destination slot is never read."""
     used_slots: set[int] = set()
@@ -264,6 +293,7 @@ def _remove_dead_pure_defs(fn: IRFunction) -> None:
             if not (
                 ins.dst is not None
                 and ins.op in (IROp.CONST, IROp.COPY)
+                and ins.op not in _NEVER_REMOVE_OPS
                 and ins.dst not in used_slots
                 and not fn.slots[ins.dst].ir_type.is_refcounted
             )

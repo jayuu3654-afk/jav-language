@@ -17,7 +17,7 @@ class NativeBackend(ABC):
         """Return the TargetTriple targeted by this backend."""
 
     @abstractmethod
-    def emit_assembly(self, module: IRModule, *, debug: bool = False) -> str:
+    def emit_assembly(self, module: IRModule, *, debug: bool = False, use_regalloc: bool = True) -> str:
         """Lower a verified IRModule into target assembly text."""
 
     @abstractmethod

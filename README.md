@@ -6,7 +6,7 @@
 
 **JAV** is a simple, readable, beginner-friendly general-purpose programming language built from scratch in Python (no `eval()` or `exec()`, zero runtime dependencies).
 
-Current version: **`v0.6.0`** — includes the reference **tree-walking interpreter**, **bytecode compiler & optimized VM (`JBC v2`, v1-compatible)**, **logical heap & mark-and-sweep GC**, **cooperative `async`/`await`**, and a **genuine x86-64 native compiler & runtime (`libjav_rt.a`)** producing standalone ELF64 executables (~22.7 KB, zero Python at runtime).
+Current version: **`v0.7.0`** — includes the reference **tree-walking interpreter**, **bytecode compiler & optimized VM (`JBC v2`, v1-compatible)**, **logical heap & mark-and-sweep GC**, **cooperative `async`/`await`**, and a **x86-64 native compiler & runtime (`libjav_rt.a`, ABI v2)** with **ARC memory management**, **native dictionaries**, **multi-module linking**, and **linear-scan register allocation** producing standalone ELF64 executables (~31.8 KB, zero Python at runtime).
 
 See [CHANGELOG.md](CHANGELOG.md), [JAV_LANGUAGE_SPECIFICATION.md](JAV_LANGUAGE_SPECIFICATION.md), [JAV_LONG_TERM_ARCHITECTURE.md](JAV_LONG_TERM_ARCHITECTURE.md), and [docs/index.md](docs/index.md).
 

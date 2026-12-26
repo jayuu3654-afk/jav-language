@@ -17,8 +17,12 @@ from native.backend import select_backend
 from native.diagnostics import JavNativeCompileError
 from native.ir import IRModule, optimize_ir_module, verify_ir_module
 from native.linker import ensure_native_runtime, link_executable
-from native.lowering import lower_source_to_ir
+from native.lowering import lower_module_graph, lower_source_to_ir
+from native.modules import load_module_graph
+from native.ownership import insert_arc_in_module, verify_ownership
 from native.target import TargetTriple, detect_host_target
+
+JAV_NATIVE_ABI_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -34,6 +38,10 @@ class NativeBuildResult:
     size_bytes: int
     function_count: int
     ir_instruction_count: int
+    abi_version: int = JAV_NATIVE_ABI_VERSION
+    regalloc: bool = True
+    modules: tuple[str, ...] = ()
+    regalloc_stats: dict[str, int] | None = None
 
 
 def _metadata_path(exe_path: Path) -> Path:
@@ -46,13 +54,18 @@ def compile_source_to_ir(
     filename: str = "<stdin>",
     module_name: str = "main",
     opt_level: int = 1,
+    with_arc: bool = True,
 ) -> IRModule:
-    """Lower, verify, optimize, and re-verify JAV source into IR."""
+    """Lower, verify, optimize, insert ARC, and verify ownership for JAV source."""
     ir_mod = lower_source_to_ir(source, filename=filename, module_name=module_name)
     verify_ir_module(ir_mod)
     if opt_level > 0:
         optimize_ir_module(ir_mod, level=opt_level)
         verify_ir_module(ir_mod)
+    if with_arc:
+        insert_arc_in_module(ir_mod)
+        verify_ir_module(ir_mod)
+        verify_ownership(ir_mod)
     return ir_mod
 
 
@@ -62,9 +75,12 @@ def compile_to_native(
     output_path: Path | None = None,
     opt_level: int = 1,
     debug: bool = False,
+    use_regalloc: bool = True,
+    sanitize_address: bool = False,
     target: TargetTriple | None = None,
+    search_paths: list[Path] | None = None,
 ) -> NativeBuildResult:
-    """Compile a `.jav` source file directly into a standalone native executable."""
+    """Compile a `.jav` source file (and local module deps) into a native executable."""
     t_start = time.perf_counter()
     resolved_src = source_path.resolve()
     if not resolved_src.is_file():
@@ -79,10 +95,9 @@ def compile_to_native(
         raise JavNativeCompileError(
             f"Unsupported native target: '{tgt.triple}'.",
             filename=str(source_path),
-            suggestion="Supported target in v0.6.0: x86_64-linux-sysv.",
+            suggestion="Supported target in v0.7.0: x86_64-linux-sysv.",
         )
 
-    source = resolved_src.read_text(encoding="utf-8")
     out_exe = (output_path or source_path.with_suffix("")).resolve()
     if out_exe.exists() and out_exe.is_dir():
         raise JavNativeCompileError(
@@ -92,27 +107,40 @@ def compile_to_native(
         )
     out_exe.parent.mkdir(parents=True, exist_ok=True)
 
-    ir_mod = compile_source_to_ir(
-        source,
-        filename=str(source_path),
-        module_name=source_path.stem,
-        opt_level=opt_level,
-    )
-    asm_source = backend.emit_assembly(ir_mod, debug=debug)
-    runtime_lib = ensure_native_runtime(debug=debug)
+    entry_unit, ordered_units = load_module_graph(resolved_src, search_paths=search_paths)
+    ir_mod = lower_module_graph(entry_unit, ordered_units)
+    verify_ir_module(ir_mod)
+    if opt_level > 0:
+        optimize_ir_module(ir_mod, level=opt_level)
+        verify_ir_module(ir_mod)
+    insert_arc_in_module(ir_mod)
+    verify_ir_module(ir_mod)
+    verify_ownership(ir_mod)
+
+    asm_source = backend.emit_assembly(ir_mod, debug=debug, use_regalloc=use_regalloc)
+    runtime_lib = ensure_native_runtime(debug=debug, sanitize_address=sanitize_address)
 
     with tempfile.TemporaryDirectory(prefix="jav_obj_") as tmp:
         obj_path = Path(tmp) / "module.o"
         backend.assemble(asm_source, obj_path, debug=debug)
-        link_executable(obj_path, out_exe, runtime_lib=runtime_lib, debug=debug)
+        link_executable(
+            obj_path,
+            out_exe,
+            runtime_lib=runtime_lib,
+            debug=debug,
+            sanitize_address=sanitize_address,
+        )
 
     elapsed_ms = (time.perf_counter() - t_start) * 1000.0
     size_bytes = out_exe.stat().st_size
     ir_count = sum(len(b.instructions) for f in ir_mod.functions for b in f.blocks)
+    module_names = tuple(u.logical_name for u in ordered_units)
+    regalloc_stats = dict(getattr(backend, "last_regalloc_stats", {}))
 
     meta: dict[str, Any] = {
         "compiler": "JAV Native Compiler",
         "compiler_version": __version__,
+        "abi_version": JAV_NATIVE_ABI_VERSION,
         "source_file": str(source_path),
         "executable": str(out_exe),
         "target_triple": tgt.triple,
@@ -121,6 +149,11 @@ def compile_to_native(
         "optimization_level": f"O{opt_level}",
         "debug": debug,
         "build_mode": "debug" if debug else "release",
+        "arc_enabled": True,
+        "regalloc_enabled": use_regalloc,
+        "regalloc_stats": regalloc_stats,
+        "sanitize_address": sanitize_address,
+        "modules": list(module_names),
         "functions": len(ir_mod.functions),
         "ir_instructions": ir_count,
         "executable_bytes": size_bytes,
@@ -140,6 +173,10 @@ def compile_to_native(
         size_bytes=size_bytes,
         function_count=len(ir_mod.functions),
         ir_instruction_count=ir_count,
+        abi_version=JAV_NATIVE_ABI_VERSION,
+        regalloc=use_regalloc,
+        modules=module_names,
+        regalloc_stats=regalloc_stats,
     )
 
 

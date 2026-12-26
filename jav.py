@@ -44,7 +44,7 @@ Usage:
   python jav.py run <file.jbc>               Verify and execute compiled bytecode
   python jav.py compile <file.jav> [--output <out.jbc>] [--optimize]
                                              Compile JAV source to .jbc bytecode
-  python jav.py compile <file.jav> --target native [-O0|-O1|-O2] [--debug] [--output <exe>]
+  python jav.py compile <file.jav> --target native [-O0|-O1|-O2] [--no-regalloc] [--debug] [--output <exe>]
                                              Compile JAV source to a standalone native executable
   python jav.py inspect-ir <file.jav> [-O0|-O1|-O2]
                                              Print verified JAV IR
@@ -54,6 +54,8 @@ Usage:
   python jav.py verify <file.jbc>            Verify a .jbc bytecode file
   python jav.py memory [--stats|--objects|--gc|--limits]
                                              Inspect logical JAV heap and GC
+  python jav.py memory --native [--stats|--leaks|--objects]
+                                             Run native ARC memory diagnostics
   python jav.py check <file.jav>             Check syntax without running
   python jav.py tokens <file.jav>            Print tokens produced by the lexer
   python jav.py ast <file.jav>               Print the parsed AST
@@ -75,6 +77,7 @@ Options:
   --engine <interpreter|vm|native>           Select execution engine for `run`
   --target <bytecode|native>                 Select compilation target for `compile`
   -O0 | -O1 | -O2                            Native optimization level (default: -O1)
+  --no-regalloc                              Disable linear-scan register allocation
   --optimize                                 Enable constant folding & peephole optimizer
   --sandbox <dir>                            Restrict file I/O to a specific folder
   --registry <dir>                           Local registry folder for package commands
@@ -140,6 +143,7 @@ def run_file(
     engine: str = "interpreter",
     optimize: bool = False,
     opt_level: int = 1,
+    use_regalloc: bool = True,
 ) -> int:
     """Execute a `.jav` source file (interpreter or VM) or `.jbc` bytecode file."""
     try:
@@ -184,7 +188,13 @@ def run_file(
 
             with _tf.TemporaryDirectory(prefix="jav_run_native_") as tmp:
                 exe_path = Path(tmp) / path.stem
-                res = compile_to_native(path, output_path=exe_path, opt_level=opt_level, debug=debug)
+                res = compile_to_native(
+                    path,
+                    output_path=exe_path,
+                    opt_level=opt_level,
+                    debug=debug,
+                    use_regalloc=use_regalloc,
+                )
                 proc = _sp.run([str(res.executable_path)])
                 return proc.returncode
 
@@ -217,6 +227,7 @@ def cmd_compile(
     debug: bool = False,
     optimize: bool = False,
     opt_level: int = 1,
+    use_regalloc: bool = True,
 ) -> int:
     """Handle `jav compile <file.jav> [--target bytecode|native] [--output <out>] [-O0|-O1|-O2]`."""
     try:
@@ -240,11 +251,15 @@ def cmd_compile(
                 output_path=out_path,
                 opt_level=opt_level,
                 debug=debug,
+                use_regalloc=use_regalloc,
             )
             print(
                 f"Compiled native executable: {build.executable_path}\n"
                 f"  target:    {build.target_triple}\n"
                 f"  mode:      {'debug' if build.debug else 'release'} (-O{build.opt_level})\n"
+                f"  abi:       v{build.abi_version}\n"
+                f"  regalloc:  {'enabled' if build.regalloc else 'disabled'}\n"
+                f"  modules:   {', '.join(build.modules)}\n"
                 f"  size:      {build.size_bytes} bytes\n"
                 f"  time:      {build.compile_time_ms:.2f} ms\n"
                 f"  metadata:  {build.metadata_path}"
@@ -313,7 +328,51 @@ def cmd_targets() -> int:
 
 
 def cmd_memory(args: list[str]) -> int:
-    """Handle `jav memory [--stats|--objects|--gc|--limits]`."""
+    """Handle `jav memory [--stats|--objects|--gc|--limits]` and `--native [--stats|--leaks|--objects]`."""
+    if "--native" in args:
+        import os as _os
+        import subprocess as _sp
+        import tempfile as _tf
+
+        show_stats = "--stats" in args or not any(f in args for f in ("--leaks", "--objects"))
+        show_leaks = "--leaks" in args
+        show_objects = "--objects" in args
+        diag_source = (
+            'set msg to "jav" + "-native"\n'
+            'set items to [1, 2, 3]\n'
+            'append with items, 4\n'
+            'set user to {"name": "Javed", "score": 42}\n'
+            'set i to 0\n'
+            'while i < 50\n'
+            '    set tmp to "iter-" + to_text(i)\n'
+            '    set i to i + 1\n'
+            'end\n'
+            'show length(items), user.name\n'
+        )
+        with _tf.TemporaryDirectory(prefix="jav_mem_diag_") as tmp:
+            src_path = Path(tmp) / "memory_diag.jav"
+            exe_path = Path(tmp) / "memory_diag"
+            src_path.write_text(diag_source, encoding="utf-8")
+            build = compile_to_native(src_path, output_path=exe_path, opt_level=1)
+            env = dict(_os.environ)
+            if show_stats or show_objects:
+                env["JAV_RT_REPORT_STATS"] = "1"
+            if show_leaks:
+                env["JAV_RT_REPORT_LEAKS"] = "1"
+            proc = _sp.run([str(build.executable_path)], capture_output=True, text=True, env=env, timeout=15)
+            print("JAV Native Runtime Memory Diagnostic (ABI v2):")
+            print("  NOTE: Distinct from Python logical heap and static .rodata literals.")
+            print(f"  Executable: {build.executable_path.name} ({build.size_bytes} bytes)")
+            print(f"  Exit code:  {proc.returncode}")
+            if proc.stderr.strip():
+                print(proc.stderr.strip())
+            if show_objects:
+                print("  Tracked native object categories: JavStr (dynamic), JavList, JavDict")
+                print("  Untracked static literals live in .rodata (JAV_IMMORTAL_REF).")
+            if show_leaks and "live=0" not in proc.stderr and "Live objects:      0 " not in proc.stderr:
+                print("  WARNING: Native runtime reported live allocations at shutdown!")
+            return proc.returncode
+
     vm = VirtualMachine()
     show_stats = "--stats" in args or not args
     show_objects = "--objects" in args
@@ -647,6 +706,10 @@ def main(argv: list[str] | None = None) -> int:
         if lvl_flag in args:
             opt_level = lvl_val
             args.remove(lvl_flag)
+    use_regalloc = True
+    if "--no-regalloc" in args:
+        use_regalloc = False
+        args.remove("--no-regalloc")
 
     try:
         sandbox_dir, args = _extract_flag_value(args, "--sandbox")
@@ -683,10 +746,18 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 1
-        return run_file(rest[0], debug=debug, sandbox_dir=sandbox_dir, engine=engine, optimize=optimize, opt_level=opt_level)
+        return run_file(
+            rest[0],
+            debug=debug,
+            sandbox_dir=sandbox_dir,
+            engine=engine,
+            optimize=optimize,
+            opt_level=opt_level,
+            use_regalloc=use_regalloc,
+        )
 
     if command == "compile":
-        return cmd_compile(rest, debug=debug, optimize=optimize, opt_level=opt_level)
+        return cmd_compile(rest, debug=debug, optimize=optimize, opt_level=opt_level, use_regalloc=use_regalloc)
 
     if command == "inspect-ir":
         return cmd_inspect_ir(rest, opt_level=opt_level, debug=debug)

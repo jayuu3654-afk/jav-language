@@ -2,6 +2,26 @@
 
 All notable changes to the JAV programming language are documented here.
 
+## [0.7.0] - 2026-12-26
+
+### Added
+- **Ownership Model & Automatic Reference Counting (`native/ownership/`)**: Formal ownership analysis, explicit IR `RETAIN`/`RELEASE` insertion (retain-before-release on `COPY`, producer pre-release, self-assignment & `append(xs, v)` safety, prologue zero-init), and `verify_ownership` enforcing no borrowed-param release, no non-managed release, no producer aliasing, and complete release on every `RET`.
+- **Native Runtime ABI v2 (`native/runtime/` — `libjav_rt.a`)**: Added `jav_rt_abi_version()`, allocation tracking (`g_live_str/list/dict`, total allocs/frees, peak live), `JAV_RT_REPORT_STATS=1` / `JAV_RT_REPORT_LEAKS=1` diagnostics, NULL-safe retain/release, use-after-free & double-free traps, `jav_rt_list_get` +1 retention, and cached ASan/LSan archive (`libjav_rt_asan.a`).
+- **Native Dictionaries (`JavDict`)**: Open-addressing FNV-1a hash table preserving insertion order (`head`/`tail`/`prev`/`next`), tombstones, resizing at 70% load factor, strict `true != 1` bool/int key separation, unhashable key rejection, nested container field-type propagation (`a.b.c`), `d.field`, `d[k]`, `length`, `has_key`, `contains`/`in`/`not in`, `keys_of`, `values_of`, `for each k in d`.
+- **Native Multi-Module Linking (`native/modules/`)**: Local `.jav` and `jav_packages/<name>/` dependency discovery, topological ordering, circular-import & missing-module errors, duplicate function checks, deterministic symbol mangling (`mod_<module>__<fn>`), and topological module init functions (`mod_<module>__init`).
+- **Linear-Scan Register Allocation (`native/backend/register_allocation/`)**: Allocates `i64`/`bool` slots across callee-saved GP registers (`%rbx`, `%r12`–`%r15`) with loop-aware live intervals, automatic spilling, `verify_regalloc`, 16-byte stack alignment, and `--no-regalloc` CLI toggle. Measured **1.55x speedup** (64.50 ms vs 100.06 ms) on a CPU-bound 20M-iteration loop.
+- **CLI & Diagnostics**: Added `jav memory --native [--stats|--leaks|--objects]` and `--no-regalloc` flag; expanded `.javbuild.json` with `abi_version`, `arc_enabled`, `regalloc_enabled`, `regalloc_stats`, `sanitize_address`, and `modules`.
+- **Tests, Benchmarks & Docs**: Added `tests/test_native_v07.py` (ownership verifier, ASan/LSan stress tests, dict parity + bool!=1 + C runtime remove/clear/tombstone harness, multi-module linking, regalloc spilling & verifier), updated `benchmarks/benchmark_native.py` to use **identical workloads** across all engines with medians, and added `docs/native-ownership.md`, `docs/native-dictionaries.md`, `docs/native-modules.md`, `docs/native-register-allocation.md`, `docs/native-memory-safety.md`.
+
+### Changed
+- Bumped version to `0.7.0`.
+- Protected `RETAIN`, `RELEASE`, and `DICT_*` ops in `native/ir/optimizer.py` and cleaned up 7+ stack-argument runtime calls via `_emit_rt_call`.
+- Updated `tests/test_native_compiler.py` (removed dictionaries from unsupported list).
+
+### Known Limitations
+- Native cyclic garbage collection (self-referential/mutually-referential lists/dicts) is deferred.
+- Valgrind and `gdb` are unavailable in this environment; memory safety was verified via GCC AddressSanitizer + LeakSanitizer (`-fsanitize=address`).
+
 ## [0.6.0] - 2026-12-26
 
 ### Added

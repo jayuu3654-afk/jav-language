@@ -13,6 +13,7 @@ class IRType(str, Enum):
     BOOL = "bool"     # Unboxed boolean (0 or 1 in 64-bit slot)
     STR = "str"       # Pointer to native JavStr object
     LIST = "list"     # Pointer to native JavList object
+    DICT = "dict"     # Pointer to native JavDict object
     NONE = "none"     # Constant 0 representing JAV `nothing`
     VOID = "void"     # Statement / no-return function result
 
@@ -22,7 +23,7 @@ class IRType(str, Enum):
 
     @property
     def is_refcounted(self) -> bool:
-        return self in (IRType.STR, IRType.LIST)
+        return self in (IRType.STR, IRType.LIST, IRType.DICT)
 
     def runtime_tag(self) -> int:
         """Numeric tag matching `JAV_TAG_*` in `native/runtime/include/jav_rt.h`."""
@@ -36,6 +37,7 @@ _TAG_MAP: dict[IRType, int] = {
     IRType.F64: 3,
     IRType.STR: 4,
     IRType.LIST: 5,
+    IRType.DICT: 6,
     IRType.VOID: 0,
 }
 
@@ -55,6 +57,8 @@ def map_annotation_to_ir(annotation: str | None) -> IRType | None:
         return IRType.STR
     if low == "list":
         return IRType.LIST
+    if low in ("dict", "dictionary"):
+        return IRType.DICT
     if low in ("none", "nothing"):
         return IRType.NONE
     return None

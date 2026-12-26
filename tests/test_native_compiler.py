@@ -178,7 +178,6 @@ def test_ir_verifier_rejects_malformed_ir() -> None:
 
 def test_unsupported_features_report_explicit_error(tmp_path: Path) -> None:
     unsupported_samples = [
-        'set d to {a: 1}\nshow d.a\n',
         'import math\nshow math.sqrt(4)\n',
         'try\n    fail "x"\ncatch e\n    show e\nend\n',
         'async function f\n    return 1\nend\n',

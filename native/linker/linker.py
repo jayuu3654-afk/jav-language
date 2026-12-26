@@ -15,8 +15,8 @@ _RT_BUILD_DIR = _NATIVE_ROOT / "runtime" / "build"
 _RT_LIB = _RT_BUILD_DIR / "libjav_rt.a"
 
 
-def ensure_native_runtime(*, debug: bool = False) -> Path:
-    """Compile `jav_rt.c` into cached static archive `libjav_rt.a` if needed."""
+def ensure_native_runtime(*, debug: bool = False, sanitize_address: bool = False) -> Path:
+    """Compile `jav_rt.c` into cached static archive `libjav_rt*.a` if needed."""
     gcc_bin = shutil.which("gcc") or shutil.which("cc")
     ar_bin = shutil.which("ar")
     if not gcc_bin or not ar_bin:
@@ -26,8 +26,9 @@ def ensure_native_runtime(*, debug: bool = False) -> Path:
         )
 
     _RT_BUILD_DIR.mkdir(parents=True, exist_ok=True)
-    rt_obj = _RT_BUILD_DIR / ("jav_rt_debug.o" if debug else "jav_rt.o")
-    rt_lib = _RT_BUILD_DIR / ("libjav_rt_debug.a" if debug else "libjav_rt.a")
+    suffix = "_asan" if sanitize_address else ("_debug" if debug else "")
+    rt_obj = _RT_BUILD_DIR / f"jav_rt{suffix}.o"
+    rt_lib = _RT_BUILD_DIR / f"libjav_rt{suffix}.a"
 
     src_mtime = max(_RT_SRC.stat().st_mtime, (_RT_INCLUDE / "jav_rt.h").stat().st_mtime)
     if rt_lib.is_file() and rt_lib.stat().st_mtime >= src_mtime:
@@ -39,8 +40,9 @@ def ensure_native_runtime(*, debug: bool = False) -> Path:
         "-std=c11",
         "-Wall",
         "-Wextra",
-        "-O0" if debug else "-O2",
-        *(["-g"] if debug else []),
+        "-O0" if (debug or sanitize_address) else "-O2",
+        *(["-g"] if (debug or sanitize_address) else []),
+        *(["-fsanitize=address", "-fno-omit-frame-pointer"] if sanitize_address else []),
         f"-I{_RT_INCLUDE}",
         "-o",
         str(rt_obj),
@@ -64,7 +66,14 @@ def ensure_native_runtime(*, debug: bool = False) -> Path:
     return rt_lib
 
 
-def link_executable(obj_path: Path, output_exe: Path, *, runtime_lib: Path, debug: bool = False) -> Path:
+def link_executable(
+    obj_path: Path,
+    output_exe: Path,
+    *,
+    runtime_lib: Path,
+    debug: bool = False,
+    sanitize_address: bool = False,
+) -> Path:
     """Link a compiled native `.o` object file and `libjav_rt.a` into an ELF64 binary."""
     gcc_bin = shutil.which("gcc") or shutil.which("cc")
     if not gcc_bin:
@@ -75,7 +84,8 @@ def link_executable(obj_path: Path, output_exe: Path, *, runtime_lib: Path, debu
 
     cmd = [
         gcc_bin,
-        *(["-g"] if debug else []),
+        *(["-g"] if (debug or sanitize_address) else []),
+        *(["-fsanitize=address", "-fno-omit-frame-pointer"] if sanitize_address else []),
         "-o",
         str(output_exe),
         str(obj_path),

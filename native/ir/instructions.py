@@ -69,7 +69,18 @@ class IROp(str, Enum):
     LIST_SET = "list.set"         # set(list, idx, val, val_type)
     LIST_CONTAINS = "list.contains"
 
-    # Reference counting (explicit ownership management for STR/LIST)
+    # Dictionaries (native refcounted open-addressing hash table)
+    DICT_NEW = "dict.new"         # dst(dict) = new_dict(cap)
+    DICT_SET = "dict.set"         # set(dict, key, key_type, val, val_type)
+    DICT_GET = "dict.get"         # dst(val_type) = get(dict, key, key_type, expected_tag)
+    DICT_CONTAINS = "dict.contains"
+    DICT_REMOVE = "dict.remove"   # dst(bool) = remove(dict, key, key_type)
+    DICT_CLEAR = "dict.clear"
+    DICT_LEN = "dict.len"         # dst(i64) = len(dict)
+    DICT_KEYS = "dict.keys"       # dst(list) = keys(dict)
+    DICT_VALUES = "dict.values"   # dst(list) = values(dict)
+
+    # Reference counting (explicit ownership management for STR/LIST/DICT)
     RETAIN = "retain"
     RELEASE = "release"
 

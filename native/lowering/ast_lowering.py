@@ -44,15 +44,19 @@ from native.ir.instructions import IROp, IRInstr
 from native.ir.module import IRModule
 from native.ir.types import IRType, map_annotation_to_ir
 from native.ir.values import IRSlot
+from native.modules.module_graph import NativeModuleUnit
+from native.modules.symbol_mangling import mangle_function_name
 
 
 @dataclass
 class _FnSig:
     name: str
+    ir_name: str
     params: list[str]
     param_types: list[IRType]
     return_type: IRType
     stmt: FunctionStmt
+    filename: str
 
 
 @dataclass
@@ -68,47 +72,165 @@ class ASTLowerer:
         self.module_name = module_name
         self.filename = filename
         self.ir_module = IRModule(name=module_name, filename=filename)
-        self._fn_sigs: dict[str, _FnSig] = {}
-        self._list_elem_types: dict[str, IRType] = {}  # var_name -> element type (if homogeneous)
+        self._fn_sigs: dict[str, _FnSig] = {}          # ir_name -> _FnSig
+        self._local_fn_map: dict[str, str] = {}        # local fn name -> ir_name (per unit)
+        self._module_exports: dict[str, dict[str, str]] = {}  # alias -> {fn_name: ir_name}
+        self._list_elem_types: dict[str, IRType] = {}  # var_name -> element type
+        self._dict_key_types: dict[str, IRType] = {}   # var_name -> key type
+        self._dict_val_types: dict[str, IRType] = {}   # var_name -> fallback val type
+        self._dict_field_types: dict[str, dict[str, IRType]] = {}  # var_name -> {str_key: val_type}
+        self._slot_dict_fields: dict[int, dict[str, IRType]] = {}
+        self._slot_dict_child_fields: dict[int, dict[str, dict[str, IRType]]] = {}
+        self._slot_dict_val_type: dict[int, IRType] = {}
+        self._slot_dict_key_type: dict[int, IRType] = {}
+        self._slot_list_elem_type: dict[int, IRType] = {}
         self._cur_fn: IRFunction | None = None
         self._cur_blk: BasicBlock | None = None
         self._vars: dict[str, IRSlot] = {}
         self._loops: list[_LoopTargets] = []
 
     def lower(self, program: Program) -> IRModule:
-        """Lower a full Program AST into an `IRModule`."""
-        top_stmts: list[Statement] = []
-        fn_stmts: list[FunctionStmt] = []
+        """Lower a single-file Program AST into an `IRModule`."""
+        unit = NativeModuleUnit(
+            alias=self.module_name,
+            logical_name=self.module_name,
+            path=None,  # type: ignore[arg-type]
+            program=program,
+        )
+        return self.lower_units(unit, [unit])
 
-        for stmt in program.statements:
-            if isinstance(stmt, FunctionStmt):
-                if stmt.is_async:
-                    self._unsupported("async functions", stmt.line, stmt.column)
-                fn_stmts.append(stmt)
-            elif isinstance(stmt, TestStmt):
-                # Skip test blocks during normal native compilation (matching `run`)
+    def lower_units(
+        self,
+        entry_unit: NativeModuleUnit,
+        ordered_units: list[NativeModuleUnit],
+    ) -> IRModule:
+        """Lower a topologically ordered dependency graph into one merged `IRModule`."""
+        unit_local_fns: dict[int, dict[str, str]] = {}
+        unit_exports: dict[int, dict[str, str]] = {}
+        unit_imports: dict[int, dict[str, dict[str, str]]] = {}
+        unit_top_stmts: dict[int, list[Statement]] = {}
+        unit_fn_stmts: dict[int, list[tuple[FunctionStmt, str]]] = {}
+
+        # Pass 1: register function names and signatures across all units
+        for unit in ordered_units:
+            uid = id(unit)
+            is_entry = unit is entry_unit
+            top_stmts: list[Statement] = []
+            fn_list: list[tuple[FunctionStmt, str]] = []
+            local_map: dict[str, str] = {}
+            exports: dict[str, str] = {}
+            seen_names: set[str] = set()
+
+            for stmt in unit.program.statements:
+                if isinstance(stmt, FunctionStmt):
+                    if stmt.is_async:
+                        self.filename = str(unit.path) if unit.path else self.filename
+                        self._unsupported("async functions", stmt.line, stmt.column)
+                    if stmt.name in seen_names:
+                        raise JavNativeCompileError(
+                            f"Duplicate function declaration '{stmt.name}' in module '{unit.logical_name}'.",
+                            filename=str(unit.path) if unit.path else self.filename,
+                            line=stmt.line,
+                            column=stmt.column,
+                        )
+                    seen_names.add(stmt.name)
+                    ir_name = stmt.name if is_entry else mangle_function_name(unit.logical_name, stmt.name)
+                    local_map[stmt.name] = ir_name
+                    exports[stmt.name] = ir_name
+                    fn_list.append((stmt, ir_name))
+                elif isinstance(stmt, TestStmt):
+                    continue
+                elif isinstance(stmt, ImportStmt):
+                    continue
+                else:
+                    top_stmts.append(stmt)
+
+            unit_local_fns[uid] = local_map
+            unit_exports[uid] = exports
+            unit_top_stmts[uid] = top_stmts
+            unit_fn_stmts[uid] = fn_list
+
+            imp_map: dict[str, dict[str, str]] = {}
+            for alias, dep in unit.imports:
+                imp_map[alias] = unit_exports.get(id(dep), {})
+            unit_imports[uid] = imp_map
+
+        # Infer signatures using call hints from all units
+        all_stmts: list[Statement] = []
+        for unit in ordered_units:
+            uid = id(unit)
+            all_stmts.extend(unit_top_stmts[uid])
+            all_stmts.extend(fs for fs, _ in unit_fn_stmts[uid])
+        call_hints = self._collect_call_arg_hints(all_stmts)
+
+        for unit in ordered_units:
+            uid = id(unit)
+            fname = str(unit.path) if unit.path else self.filename
+            for fn_stmt, ir_name in unit_fn_stmts[uid]:
+                sig = self._infer_fn_sig(fn_stmt, call_hints, ir_name=ir_name, filename=fname)
+                self._fn_sigs[ir_name] = sig
+
+        # Refine return types per unit
+        for unit in ordered_units:
+            uid = id(unit)
+            self._local_fn_map = unit_local_fns[uid]
+            self._module_exports = unit_imports[uid]
+            for fn_stmt, ir_name in unit_fn_stmts[uid]:
+                sig = self._fn_sigs[ir_name]
+                if fn_stmt.return_type is None:
+                    sig.return_type = self._infer_return_type(fn_stmt, sig)
+
+        # Pass 2: lower dependency functions and optional dependency init functions
+        init_fn_names: list[str] = []
+        for unit in ordered_units:
+            if unit is entry_unit:
                 continue
-            else:
-                top_stmts.append(stmt)
+            uid = id(unit)
+            self.filename = str(unit.path) if unit.path else self.filename
+            self._local_fn_map = unit_local_fns[uid]
+            self._module_exports = unit_imports[uid]
+            for fn_stmt, ir_name in unit_fn_stmts[uid]:
+                self._lower_function(fn_stmt, self._fn_sigs[ir_name])
+            if unit_top_stmts[uid]:
+                init_name = mangle_function_name(unit.logical_name, "__init")
+                init_fn = IRFunction(
+                    name=init_name,
+                    params=[],
+                    return_type=IRType.I64,
+                    is_entry=False,
+                    filename=self.filename,
+                    line=1,
+                )
+                self.ir_module.functions.append(init_fn)
+                self._cur_fn = init_fn
+                self._cur_blk = init_fn.new_block("entry")
+                self._reset_fn_state()
+                for stmt in unit_top_stmts[uid]:
+                    if self._cur_blk.is_terminated:
+                        break
+                    self._lower_stmt(stmt)
+                if not self._cur_blk.is_terminated:
+                    zero = self._emit_const(IRType.I64, 0, line=1, col=1)
+                    self._emit(IRInstr(op=IROp.RET, args=(zero.index,), ir_type=IRType.I64, line=1, column=1))
+                self._fn_sigs[init_name] = _FnSig(
+                    name="__init",
+                    ir_name=init_name,
+                    params=[],
+                    param_types=[],
+                    return_type=IRType.I64,
+                    stmt=FunctionStmt(name="__init", params=[], body=[], line=1, column=1),
+                    filename=self.filename,
+                )
+                init_fn_names.append(init_name)
 
-        # Pass 1: infer function signatures (annotations + call-site hints + numeric default)
-        call_hints = self._collect_call_arg_hints(top_stmts + fn_stmts)
-        for fn_stmt in fn_stmts:
-            sig = self._infer_fn_sig(fn_stmt, call_hints)
-            self._fn_sigs[fn_stmt.name] = sig
+        # Pass 3: lower entry module functions and `__jav_main`
+        euid = id(entry_unit)
+        self.filename = str(entry_unit.path) if entry_unit.path else self.filename
+        self._local_fn_map = unit_local_fns[euid]
+        self._module_exports = unit_imports[euid]
+        for fn_stmt, ir_name in unit_fn_stmts[euid]:
+            self._lower_function(fn_stmt, self._fn_sigs[ir_name])
 
-        # Refine return types by scanning `return` expressions for untyped functions
-        for fn_stmt in fn_stmts:
-            sig = self._fn_sigs[fn_stmt.name]
-            if fn_stmt.return_type is None:
-                inferred_ret = self._infer_return_type(fn_stmt, sig)
-                sig.return_type = inferred_ret
-
-        # Pass 2: lower user functions
-        for fn_stmt in fn_stmts:
-            self._lower_function(fn_stmt, self._fn_sigs[fn_stmt.name])
-
-        # Lower top-level entry function `__jav_main`
         entry_fn = IRFunction(
             name="__jav_main",
             params=[],
@@ -120,11 +242,14 @@ class ASTLowerer:
         self.ir_module.functions.append(entry_fn)
         self._cur_fn = entry_fn
         self._cur_blk = entry_fn.new_block("entry")
-        self._vars = {}
-        self._list_elem_types = {}
-        self._loops = []
+        self._reset_fn_state()
 
-        for stmt in top_stmts:
+        # Run dependency module initializers in topological order
+        for init_name in init_fn_names:
+            tmp = entry_fn.new_slot("__mod_init", IRType.I64)
+            self._emit(IRInstr(op=IROp.CALL, dst=tmp.index, extra=init_name, ir_type=IRType.I64, line=1, column=1))
+
+        for stmt in unit_top_stmts[euid]:
             if self._cur_blk.is_terminated:
                 break
             self._lower_stmt(stmt)
@@ -134,6 +259,19 @@ class ASTLowerer:
             self._emit(IRInstr(op=IROp.RET, args=(zero.index,), ir_type=IRType.I64, line=1, column=1))
 
         return self.ir_module
+
+    def _reset_fn_state(self) -> None:
+        self._vars = {}
+        self._list_elem_types = {}
+        self._dict_key_types = {}
+        self._dict_val_types = {}
+        self._dict_field_types = {}
+        self._slot_dict_fields = {}
+        self._slot_dict_child_fields = {}
+        self._slot_dict_val_type = {}
+        self._slot_dict_key_type = {}
+        self._slot_list_elem_type = {}
+        self._loops = []
 
     # ------------------------------------------------------------------
     # Signature & lightweight type inference
@@ -202,6 +340,8 @@ class ASTLowerer:
                 return IRType.STR
         if isinstance(e, ListExpr):
             return IRType.LIST
+        if isinstance(e, DictExpr):
+            return IRType.DICT
         if isinstance(e, UnaryExpr) and e.operator == "not":
             return IRType.BOOL
         if isinstance(e, UnaryExpr) and e.operator == "-":
@@ -223,7 +363,14 @@ class ASTLowerer:
                 return IRType.I64
         return None
 
-    def _infer_fn_sig(self, fn_stmt: FunctionStmt, call_hints: dict[str, list[IRType]]) -> _FnSig:
+    def _infer_fn_sig(
+        self,
+        fn_stmt: FunctionStmt,
+        call_hints: dict[str, list[IRType]],
+        *,
+        ir_name: str,
+        filename: str,
+    ) -> _FnSig:
         param_types: list[IRType] = []
         hint_list = call_hints.get(fn_stmt.name, [])
         for idx, pname in enumerate(fn_stmt.params):
@@ -231,6 +378,7 @@ class ASTLowerer:
             if ann is not None:
                 ir_t = map_annotation_to_ir(ann)
                 if ir_t is None:
+                    self.filename = filename
                     self._unsupported(f"type annotation '{ann}' on parameter '{pname}'", fn_stmt.line, fn_stmt.column)
                 param_types.append(ir_t)
             elif idx < len(hint_list):
@@ -242,16 +390,19 @@ class ASTLowerer:
         if fn_stmt.return_type is not None:
             ret_t = map_annotation_to_ir(fn_stmt.return_type)
             if ret_t is None:
+                self.filename = filename
                 self._unsupported(f"return type annotation '{fn_stmt.return_type}'", fn_stmt.line, fn_stmt.column)
         else:
             ret_t = IRType.NONE
 
         return _FnSig(
             name=fn_stmt.name,
+            ir_name=ir_name,
             params=list(fn_stmt.params),
             param_types=param_types,
             return_type=ret_t,
             stmt=fn_stmt,
+            filename=filename,
         )
 
     def _infer_return_type(self, fn_stmt: FunctionStmt, sig: _FnSig) -> IRType:
@@ -262,8 +413,12 @@ class ASTLowerer:
                 return env.get(e.name)
             if isinstance(e, LiteralExpr):
                 return self._quick_expr_type(e)
+            if isinstance(e, DictExpr):
+                return IRType.DICT
+            if isinstance(e, ListExpr):
+                return IRType.LIST
             if isinstance(e, BinaryExpr):
-                if e.operator in ("==", "!=", "<", "<=", ">", ">=", "and", "or"):
+                if e.operator in ("==", "!=", "<", "<=", ">", ">=", "and", "or", "contains", "in", "not_in"):
                     return IRType.BOOL
                 if e.operator == "/":
                     return IRType.F64
@@ -274,10 +429,22 @@ class ASTLowerer:
                     return IRType.F64
                 if lt == IRType.I64 and rt == IRType.I64:
                     return IRType.I64
-            if isinstance(e, CallExpr) and isinstance(e.callee, Identifier) and e.callee.name == fn_stmt.name:
-                return None
-            if isinstance(e, CallExpr) and isinstance(e.callee, Identifier) and e.callee.name in self._fn_sigs:
-                return self._fn_sigs[e.callee.name].return_type
+            if isinstance(e, CallExpr) and isinstance(e.callee, Identifier):
+                if e.callee.name == fn_stmt.name:
+                    return None
+                if e.callee.name in ("keys_of", "values_of"):
+                    return IRType.LIST
+                if e.callee.name == "has_key":
+                    return IRType.BOOL
+                target_ir = self._local_fn_map.get(e.callee.name)
+                if target_ir and target_ir in self._fn_sigs:
+                    return self._fn_sigs[target_ir].return_type
+            if isinstance(e, CallExpr) and isinstance(e.callee, MemberExpr) and isinstance(e.callee.target, Identifier):
+                exp = self._module_exports.get(e.callee.target.name)
+                if exp and e.callee.name in exp:
+                    target_ir = exp[e.callee.name]
+                    if target_ir in self._fn_sigs:
+                        return self._fn_sigs[target_ir].return_type
             return self._quick_expr_type(e)
 
         found: set[IRType] = set()
@@ -320,17 +487,15 @@ class ASTLowerer:
 
     def _lower_function(self, fn_stmt: FunctionStmt, sig: _FnSig) -> None:
         fn = IRFunction(
-            name=sig.name,
+            name=sig.ir_name,
             return_type=sig.return_type,
-            filename=self.filename,
+            filename=sig.filename,
             line=fn_stmt.line,
         )
         self.ir_module.functions.append(fn)
         self._cur_fn = fn
         self._cur_blk = fn.new_block("entry")
-        self._vars = {}
-        self._list_elem_types = {}
-        self._loops = []
+        self._reset_fn_state()
 
         for pname, ptype in zip(sig.params, sig.param_types):
             slot = fn.new_slot(pname, ptype)
@@ -387,21 +552,53 @@ class ASTLowerer:
                 existing = self._vars.get(name)
                 if existing is not None and existing.ir_type == val_slot.ir_type:
                     self._emit(IRInstr(op=IROp.COPY, dst=existing.index, args=(val_slot.index,), ir_type=existing.ir_type, line=line, column=col))
+                    target_slot = existing
                 else:
                     slot = self._cur_fn.new_slot(name, val_slot.ir_type)  # type: ignore[union-attr]
                     self._emit(IRInstr(op=IROp.COPY, dst=slot.index, args=(val_slot.index,), ir_type=slot.ir_type, line=line, column=col))
                     self._vars[name] = slot
+                    target_slot = slot
                 if isinstance(stmt.value, ListExpr) and stmt.value.elements:
                     et = self._quick_expr_type(stmt.value.elements[0])
                     if et is not None:
                         self._list_elem_types[name] = et
+                        self._slot_list_elem_type[target_slot.index] = et
+                elif val_slot.index in self._slot_list_elem_type:
+                    self._list_elem_types[name] = self._slot_list_elem_type[val_slot.index]
+                    self._slot_list_elem_type[target_slot.index] = self._slot_list_elem_type[val_slot.index]
+                if val_slot.ir_type == IRType.DICT:
+                    fields = dict(self._slot_dict_fields.get(val_slot.index, {}))
+                    self._dict_field_types[name] = fields
+                    self._slot_dict_fields[target_slot.index] = fields
+                    if val_slot.index in self._slot_dict_child_fields:
+                        self._slot_dict_child_fields[target_slot.index] = dict(self._slot_dict_child_fields[val_slot.index])
+                    if val_slot.index in self._slot_dict_val_type:
+                        self._dict_val_types[name] = self._slot_dict_val_type[val_slot.index]
+                        self._slot_dict_val_type[target_slot.index] = self._slot_dict_val_type[val_slot.index]
+                    if val_slot.index in self._slot_dict_key_type:
+                        self._dict_key_types[name] = self._slot_dict_key_type[val_slot.index]
+                        self._slot_dict_key_type[target_slot.index] = self._slot_dict_key_type[val_slot.index]
                 return
 
             if isinstance(stmt.target, IndexExpr):
                 container = self._lower_expr(stmt.target.target)
                 idx_slot = self._lower_expr(stmt.target.index)
+                if container.ir_type == IRType.DICT:
+                    self._validate_dict_key_type(idx_slot.ir_type, stmt.target.index.line, stmt.target.index.column)
+                    self._emit(
+                        IRInstr(
+                            op=IROp.DICT_SET,
+                            args=(container.index, idx_slot.index, val_slot.index),
+                            arg_types=(IRType.DICT, idx_slot.ir_type, val_slot.ir_type),
+                            extra=self.filename,
+                            line=line,
+                            column=col,
+                        )
+                    )
+                    self._record_dict_write(stmt.target.target, container.index, idx_slot.ir_type, stmt.target.index, val_slot.ir_type)
+                    return
                 if container.ir_type != IRType.LIST:
-                    self._unsupported("index assignment on non-list", line, col)
+                    self._unsupported("index assignment on non-list/non-dict", line, col)
                 if idx_slot.ir_type != IRType.I64:
                     raise JavNativeCompileError(
                         "List index must be an integer.",
@@ -421,7 +618,25 @@ class ASTLowerer:
                 )
                 return
 
-            self._unsupported("member assignment", line, col)
+            if isinstance(stmt.target, MemberExpr):
+                container = self._lower_expr(stmt.target.target)
+                if container.ir_type != IRType.DICT:
+                    self._unsupported("member assignment on non-dictionary", line, col)
+                key_slot = self._emit_const(IRType.STR, stmt.target.name, line=line, col=col)
+                self._emit(
+                    IRInstr(
+                        op=IROp.DICT_SET,
+                        args=(container.index, key_slot.index, val_slot.index),
+                        arg_types=(IRType.DICT, IRType.STR, val_slot.ir_type),
+                        extra=self.filename,
+                        line=line,
+                        column=col,
+                    )
+                )
+                self._record_dict_write(stmt.target.target, container.index, IRType.STR, LiteralExpr(value=stmt.target.name, line=line, column=col), val_slot.ir_type)
+                return
+
+            self._unsupported("assignment target", line, col)
 
         if isinstance(stmt, IfStmt):
             end_blk = self._cur_fn.new_block("if_end")  # type: ignore[union-attr]
@@ -525,8 +740,19 @@ class ASTLowerer:
 
         if isinstance(stmt, ForEachStmt):
             iterable = self._lower_expr(stmt.iterable)
-            if iterable.ir_type not in (IRType.LIST, IRType.STR):
+            is_dict = iterable.ir_type == IRType.DICT
+            if iterable.ir_type not in (IRType.LIST, IRType.STR, IRType.DICT):
                 self._unsupported(f"for-each loop over '{iterable.ir_type.value}'", line, col)
+
+            dict_key_type = IRType.STR
+            if is_dict:
+                if isinstance(stmt.iterable, Identifier) and stmt.iterable.name in self._dict_key_types:
+                    dict_key_type = self._dict_key_types[stmt.iterable.name]
+                elif iterable.index in self._slot_dict_key_type:
+                    dict_key_type = self._slot_dict_key_type[iterable.index]
+                keys_slot = self._cur_fn.new_slot("__for_keys", IRType.LIST)  # type: ignore[union-attr]
+                self._emit(IRInstr(op=IROp.DICT_KEYS, dst=keys_slot.index, args=(iterable.index,), ir_type=IRType.LIST, line=line, column=col))
+                iterable = keys_slot
 
             idx_slot = self._cur_fn.new_slot("__for_i", IRType.I64)  # type: ignore[union-attr]
             len_slot = self._cur_fn.new_slot("__for_n", IRType.I64)  # type: ignore[union-attr]
@@ -536,9 +762,13 @@ class ASTLowerer:
             self._emit(IRInstr(op=len_op, dst=len_slot.index, args=(iterable.index,), ir_type=IRType.I64, line=line, column=col))
 
             elem_type = IRType.STR
-            if iterable.ir_type == IRType.LIST:
+            if is_dict:
+                elem_type = dict_key_type
+            elif iterable.ir_type == IRType.LIST:
                 if isinstance(stmt.iterable, Identifier) and stmt.iterable.name in self._list_elem_types:
                     elem_type = self._list_elem_types[stmt.iterable.name]
+                elif iterable.index in self._slot_list_elem_type:
+                    elem_type = self._slot_list_elem_type[iterable.index]
                 elif isinstance(stmt.iterable, ListExpr) and stmt.iterable.elements:
                     elem_type = self._quick_expr_type(stmt.iterable.elements[0]) or IRType.I64
                 else:
@@ -646,12 +876,14 @@ class ASTLowerer:
             return
 
         if isinstance(stmt, ExprStmt):
-            if isinstance(stmt.expression, Identifier) and stmt.expression.name in self._fn_sigs:
-                sig = self._fn_sigs[stmt.expression.name]
-                if len(sig.params) == 0:
-                    dst = self._cur_fn.new_slot("__call_tmp", sig.return_type)  # type: ignore[union-attr]
-                    self._emit(IRInstr(op=IROp.CALL, dst=dst.index, extra=sig.name, ir_type=sig.return_type, line=line, column=col))
-                    return
+            if isinstance(stmt.expression, Identifier):
+                target_ir = self._local_fn_map.get(stmt.expression.name)
+                if target_ir and target_ir in self._fn_sigs:
+                    sig = self._fn_sigs[target_ir]
+                    if len(sig.params) == 0:
+                        dst = self._cur_fn.new_slot("__call_tmp", sig.return_type)  # type: ignore[union-attr]
+                        self._emit(IRInstr(op=IROp.CALL, dst=dst.index, extra=sig.ir_name, ir_type=sig.return_type, line=line, column=col))
+                        return
             self._lower_expr(stmt.expression)
             return
 
@@ -709,11 +941,71 @@ class ASTLowerer:
             return lst_slot
 
         if isinstance(expr, DictExpr):
-            self._unsupported("dictionaries", line, col)
+            dict_slot = self._cur_fn.new_slot("__dict", IRType.DICT)  # type: ignore[union-attr]
+            cap_slot = self._emit_const(IRType.I64, max(8, len(expr.entries) * 2), line=line, col=col)
+            self._emit(IRInstr(op=IROp.DICT_NEW, dst=dict_slot.index, args=(cap_slot.index,), ir_type=IRType.DICT, line=line, column=col))
+            fields: dict[str, IRType] = {}
+            child_fields: dict[str, dict[str, IRType]] = {}
+            key_t: IRType | None = None
+            val_t: IRType | None = None
+            for entry in expr.entries:
+                k_slot = self._lower_expr(entry.key)
+                self._validate_dict_key_type(k_slot.ir_type, entry.key.line, entry.key.column)
+                v_slot = self._lower_expr(entry.value)
+                self._emit(
+                    IRInstr(
+                        op=IROp.DICT_SET,
+                        args=(dict_slot.index, k_slot.index, v_slot.index),
+                        arg_types=(IRType.DICT, k_slot.ir_type, v_slot.ir_type),
+                        extra=self.filename,
+                        line=line,
+                        column=col,
+                    )
+                )
+                if key_t is None:
+                    key_t = k_slot.ir_type
+                if val_t is None:
+                    val_t = v_slot.ir_type
+                if isinstance(entry.key, LiteralExpr) and isinstance(entry.key.value, str):
+                    fields[entry.key.value] = v_slot.ir_type
+                    if v_slot.ir_type == IRType.DICT and v_slot.index in self._slot_dict_fields:
+                        child_fields[entry.key.value] = dict(self._slot_dict_fields[v_slot.index])
+            self._slot_dict_fields[dict_slot.index] = fields
+            if child_fields:
+                self._slot_dict_child_fields[dict_slot.index] = child_fields
+            if key_t is not None:
+                self._slot_dict_key_type[dict_slot.index] = key_t
+            if val_t is not None:
+                self._slot_dict_val_type[dict_slot.index] = val_t
+            return dict_slot
+
         if isinstance(expr, AwaitExpr):
             self._unsupported("await expressions", line, col)
+
         if isinstance(expr, MemberExpr):
-            self._unsupported(f"member access '.{expr.name}'", line, col)
+            container = self._lower_expr(expr.target)
+            if container.ir_type != IRType.DICT:
+                self._unsupported(f"member access '.{expr.name}' on {container.ir_type.value}", line, col)
+            key_slot = self._emit_const(IRType.STR, expr.name, line=line, col=col)
+            val_t = self._lookup_dict_val_type(expr.target, container.index, expr.name)
+            dst = self._cur_fn.new_slot("__dget", val_t)  # type: ignore[union-attr]
+            self._emit(
+                IRInstr(
+                    op=IROp.DICT_GET,
+                    dst=dst.index,
+                    args=(container.index, key_slot.index),
+                    arg_types=(IRType.DICT, IRType.STR),
+                    extra=(val_t.runtime_tag(), self.filename),
+                    ir_type=val_t,
+                    line=line,
+                    column=col,
+                )
+            )
+            if val_t == IRType.DICT:
+                cf = self._slot_dict_child_fields.get(container.index, {}).get(expr.name)
+                if cf is not None:
+                    self._slot_dict_fields[dst.index] = dict(cf)
+            return dst
 
         if isinstance(expr, UnaryExpr):
             op_slot = self._lower_expr(expr.operand)
@@ -739,6 +1031,28 @@ class ASTLowerer:
         if isinstance(expr, IndexExpr):
             container = self._lower_expr(expr.target)
             idx_slot = self._lower_expr(expr.index)
+            if container.ir_type == IRType.DICT:
+                self._validate_dict_key_type(idx_slot.ir_type, expr.index.line, expr.index.column)
+                lit_key = expr.index.value if isinstance(expr.index, LiteralExpr) and isinstance(expr.index.value, str) else None
+                val_t = self._lookup_dict_val_type(expr.target, container.index, lit_key)
+                dst = self._cur_fn.new_slot("__dget", val_t)  # type: ignore[union-attr]
+                self._emit(
+                    IRInstr(
+                        op=IROp.DICT_GET,
+                        dst=dst.index,
+                        args=(container.index, idx_slot.index),
+                        arg_types=(IRType.DICT, idx_slot.ir_type),
+                        extra=(val_t.runtime_tag(), self.filename),
+                        ir_type=val_t,
+                        line=line,
+                        column=col,
+                    )
+                )
+                if val_t == IRType.DICT and lit_key is not None:
+                    cf = self._slot_dict_child_fields.get(container.index, {}).get(lit_key)
+                    if cf is not None:
+                        self._slot_dict_fields[dst.index] = dict(cf)
+                return dst
             if idx_slot.ir_type != IRType.I64:
                 raise JavNativeCompileError("Index must be an integer.", filename=self.filename, line=line, column=col)
             if container.ir_type == IRType.STR:
@@ -914,6 +1228,20 @@ class ASTLowerer:
                 self._emit(IRInstr(op=IROp.STR_CONTAINS, dst=dst.index, args=(container.index, item.index), ir_type=IRType.BOOL, line=line, column=col))
             elif container.ir_type == IRType.LIST:
                 self._emit(IRInstr(op=IROp.LIST_CONTAINS, dst=dst.index, args=(container.index, item.index), arg_types=(IRType.LIST, item.ir_type), ir_type=IRType.BOOL, line=line, column=col))
+            elif container.ir_type == IRType.DICT:
+                self._validate_dict_key_type(item.ir_type, line, col)
+                self._emit(
+                    IRInstr(
+                        op=IROp.DICT_CONTAINS,
+                        dst=dst.index,
+                        args=(container.index, item.index),
+                        arg_types=(IRType.DICT, item.ir_type),
+                        extra=self.filename,
+                        ir_type=IRType.BOOL,
+                        line=line,
+                        column=col,
+                    )
+                )
             else:
                 self._unsupported(f"'{op}' on {container.ir_type.value}", line, col)
             if op == "not_in":
@@ -926,8 +1254,28 @@ class ASTLowerer:
 
     def _lower_call(self, expr: CallExpr) -> IRSlot:
         line, col = expr.line, expr.column
+
+        # Module-qualified function call: `alias.fn(args...)`
+        if isinstance(expr.callee, MemberExpr) and isinstance(expr.callee.target, Identifier):
+            alias = expr.callee.target.name
+            fn_name = expr.callee.name
+            exports = self._module_exports.get(alias)
+            if exports is not None:
+                ir_name = exports.get(fn_name)
+                if ir_name is None or ir_name not in self._fn_sigs:
+                    raise JavNativeCompileError(
+                        f"Module '{alias}' does not export function '{fn_name}'.",
+                        filename=self.filename,
+                        line=line,
+                        column=col,
+                    )
+                sig = self._fn_sigs[ir_name]
+                args = [self._lower_expr(a) for a in expr.arguments]
+                return self._emit_sig_call(sig, args, f"{alias}.{fn_name}", line, col)
+            self._unsupported(f"method call '{alias}.{fn_name}'", line, col)
+
         if not isinstance(expr.callee, Identifier):
-            self._unsupported("indirect or module function calls", line, col)
+            self._unsupported("indirect function calls", line, col)
 
         name = expr.callee.name
         args = [self._lower_expr(a) for a in expr.arguments]
@@ -942,6 +1290,42 @@ class ASTLowerer:
                 dst = self._cur_fn.new_slot("__len", IRType.I64)  # type: ignore[union-attr]
                 self._emit(IRInstr(op=IROp.LIST_LEN, dst=dst.index, args=(args[0].index,), ir_type=IRType.I64, line=line, column=col))
                 return dst
+            if args[0].ir_type == IRType.DICT:
+                dst = self._cur_fn.new_slot("__len", IRType.I64)  # type: ignore[union-attr]
+                self._emit(IRInstr(op=IROp.DICT_LEN, dst=dst.index, args=(args[0].index,), ir_type=IRType.I64, line=line, column=col))
+                return dst
+        if name == "keys_of" and len(args) == 1 and args[0].ir_type == IRType.DICT:
+            dst = self._cur_fn.new_slot("__keys", IRType.LIST)  # type: ignore[union-attr]
+            self._emit(IRInstr(op=IROp.DICT_KEYS, dst=dst.index, args=(args[0].index,), ir_type=IRType.LIST, line=line, column=col))
+            if isinstance(expr.arguments[0], Identifier) and expr.arguments[0].name in self._dict_key_types:
+                self._slot_list_elem_type[dst.index] = self._dict_key_types[expr.arguments[0].name]
+            elif args[0].index in self._slot_dict_key_type:
+                self._slot_list_elem_type[dst.index] = self._slot_dict_key_type[args[0].index]
+            return dst
+        if name == "values_of" and len(args) == 1 and args[0].ir_type == IRType.DICT:
+            dst = self._cur_fn.new_slot("__vals", IRType.LIST)  # type: ignore[union-attr]
+            self._emit(IRInstr(op=IROp.DICT_VALUES, dst=dst.index, args=(args[0].index,), ir_type=IRType.LIST, line=line, column=col))
+            if isinstance(expr.arguments[0], Identifier) and expr.arguments[0].name in self._dict_val_types:
+                self._slot_list_elem_type[dst.index] = self._dict_val_types[expr.arguments[0].name]
+            elif args[0].index in self._slot_dict_val_type:
+                self._slot_list_elem_type[dst.index] = self._slot_dict_val_type[args[0].index]
+            return dst
+        if name == "has_key" and len(args) == 2 and args[0].ir_type == IRType.DICT:
+            self._validate_dict_key_type(args[1].ir_type, expr.arguments[1].line, expr.arguments[1].column)
+            dst = self._cur_fn.new_slot("__hkey", IRType.BOOL)  # type: ignore[union-attr]
+            self._emit(
+                IRInstr(
+                    op=IROp.DICT_CONTAINS,
+                    dst=dst.index,
+                    args=(args[0].index, args[1].index),
+                    arg_types=(IRType.DICT, args[1].ir_type),
+                    extra=self.filename,
+                    ir_type=IRType.BOOL,
+                    line=line,
+                    column=col,
+                )
+            )
+            return dst
         if name == "to_text" and len(args) == 1:
             dst = self._cur_fn.new_slot("__txt", IRType.STR)  # type: ignore[union-attr]
             self._emit(IRInstr(op=IROp.TO_TEXT, dst=dst.index, args=(args[0].index,), arg_types=(args[0].ir_type,), ir_type=IRType.STR, line=line, column=col))
@@ -991,13 +1375,17 @@ class ASTLowerer:
             self._emit(IRInstr(op=IROp.ASK, dst=dst.index, args=(prompt.index,), ir_type=IRType.STR, line=line, column=col))
             return dst
 
-        sig = self._fn_sigs.get(name)
+        target_ir = self._local_fn_map.get(name)
+        sig = self._fn_sigs.get(target_ir) if target_ir else None
         if sig is None:
             self._unsupported(f"built-in or unknown function '{name}'", line, col)
 
+        return self._emit_sig_call(sig, args, name, line, col)
+
+    def _emit_sig_call(self, sig: _FnSig, args: list[IRSlot], display_name: str, line: int, col: int) -> IRSlot:
         if len(args) != len(sig.params):
             raise JavNativeCompileError(
-                f"Function '{name}' expects {len(sig.params)} argument(s), got {len(args)}.",
+                f"Function '{display_name}' expects {len(sig.params)} argument(s), got {len(args)}.",
                 filename=self.filename,
                 line=line,
                 column=col,
@@ -1009,7 +1397,7 @@ class ASTLowerer:
                 arg_s = self._cast_to_f64(arg_s, line, col)
             elif arg_s.ir_type != exp_t:
                 raise JavNativeCompileError(
-                    f"Argument {idx + 1} for '{name}' expects {exp_t.value}, got {arg_s.ir_type.value}.",
+                    f"Argument {idx + 1} for '{display_name}' expects {exp_t.value}, got {arg_s.ir_type.value}.",
                     filename=self.filename,
                     line=line,
                     column=col,
@@ -1017,8 +1405,42 @@ class ASTLowerer:
             cast_args.append(arg_s.index)
 
         dst = self._cur_fn.new_slot("__ret", sig.return_type)  # type: ignore[union-attr]
-        self._emit(IRInstr(op=IROp.CALL, dst=dst.index, args=tuple(cast_args), extra=sig.name, ir_type=sig.return_type, line=line, column=col))
+        self._emit(IRInstr(op=IROp.CALL, dst=dst.index, args=tuple(cast_args), extra=sig.ir_name, ir_type=sig.return_type, line=line, column=col))
         return dst
+
+    def _validate_dict_key_type(self, key_type: IRType, line: int, col: int) -> None:
+        if key_type in (IRType.LIST, IRType.DICT):
+            raise JavNativeCompileError(
+                f"Dictionary key must be text, number, decimal, bool, or nothing — got {key_type.value}.",
+                filename=self.filename,
+                line=line,
+                column=col,
+            )
+
+    def _record_dict_write(self, target_expr: Expr, slot_idx: int, key_type: IRType, key_expr: Expr, val_type: IRType) -> None:
+        self._slot_dict_key_type.setdefault(slot_idx, key_type)
+        self._slot_dict_val_type.setdefault(slot_idx, val_type)
+        fields = self._slot_dict_fields.setdefault(slot_idx, {})
+        if isinstance(key_expr, LiteralExpr) and isinstance(key_expr.value, str):
+            fields[key_expr.value] = val_type
+        if isinstance(target_expr, Identifier):
+            self._dict_key_types.setdefault(target_expr.name, key_type)
+            self._dict_val_types.setdefault(target_expr.name, val_type)
+            vfields = self._dict_field_types.setdefault(target_expr.name, {})
+            if isinstance(key_expr, LiteralExpr) and isinstance(key_expr.value, str):
+                vfields[key_expr.value] = val_type
+
+    def _lookup_dict_val_type(self, target_expr: Expr, slot_idx: int, lit_key: str | None) -> IRType:
+        if lit_key is not None:
+            if isinstance(target_expr, Identifier) and target_expr.name in self._dict_field_types:
+                if lit_key in self._dict_field_types[target_expr.name]:
+                    return self._dict_field_types[target_expr.name][lit_key]
+            sfields = self._slot_dict_fields.get(slot_idx)
+            if sfields and lit_key in sfields:
+                return sfields[lit_key]
+        if isinstance(target_expr, Identifier) and target_expr.name in self._dict_val_types:
+            return self._dict_val_types[target_expr.name]
+        return self._slot_dict_val_type.get(slot_idx, IRType.I64)
 
     # ------------------------------------------------------------------
     # Helpers
@@ -1066,3 +1488,14 @@ def lower_source_to_ir(source: str, *, filename: str = "<stdin>", module_name: s
     tokens = Lexer(source, filename=filename).tokenize()
     program = Parser(tokens, filename=filename, source_lines=source_lines).parse()
     return ASTLowerer(module_name=module_name, filename=filename).lower(program)
+
+
+def lower_module_graph(
+    entry_unit: NativeModuleUnit,
+    ordered_units: list[NativeModuleUnit],
+) -> IRModule:
+    """Lower a multi-module dependency graph into a single linked `IRModule`."""
+    return ASTLowerer(
+        module_name=entry_unit.logical_name,
+        filename=str(entry_unit.path),
+    ).lower_units(entry_unit, ordered_units)

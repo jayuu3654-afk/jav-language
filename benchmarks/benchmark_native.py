@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
-"""Benchmark suite comparing Interpreter vs JAV VM vs Native (-O0 / -O1 / -O2)."""
+"""Identical-workload benchmark suite for JAV v0.7.0.
+
+Compares Interpreter vs VM (optimized) vs Native (-O0 / -O1 / -O2) vs
+Native (-O2, --no-regalloc) using the exact same source code and iteration
+counts, reporting median timings separated from compile time.
+"""
 
 from __future__ import annotations
 
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -18,103 +24,177 @@ from compiler.interpreter import Interpreter
 from native import compile_to_native
 from vm import VirtualMachine
 
+# Exact identical workloads executed on EVERY engine (no scaling tricks!)
 BENCHMARKS: dict[str, str] = {
-    "arithmetic_loop": """
+    "arithmetic_10k": """
 set total to 0
 set i to 0
-while i is below 100000
+while i is below 10000
     set total to total + (i * 3 - 2) % 7
     set i to i + 1
 end
 show total
 """,
-    "function_calls": """
+    "fn_calls_5k": """
 function compute(a as number, b as number) -> number
     return a * 2 + b - 1
 end
 set acc to 0
 set i to 0
-while i is below 50000
+while i is below 5000
     set acc to compute(i, acc % 100)
     set i to i + 1
 end
 show acc
 """,
-    "recursion_fib_30": """
+    "fib_22": """
 function fib(n as number) -> number
     if n is at most 1
         return n
     end
     return fib(n - 1) + fib(n - 2)
 end
-show fib(30)
+show fib(22)
 """,
-    "string_ops": """
+    "strings_1k": """
 set s to "jav"
 set i to 0
 while i is below 1000
-    set s to upper("hello " + i)
+    set s to upper("hello " + to_text(i))
     set i to i + 1
 end
 show length(s)
 """,
+    "lists_2k": """
+set xs to []
+set i to 0
+while i is below 2000
+    append with xs, i
+    set i to i + 1
+end
+show length(xs), xs[1999]
+""",
+    "dicts_1k": """
+set d to {}
+set i to 0
+while i is below 1000
+    set d[i] to i * 2
+    set i to i + 1
+end
+show length(d), d[500]
+""",
+    "alloc_cleanup_1k": """
+set i to 0
+while i is below 1000
+    set tmp_s to "item-" + to_text(i)
+    set tmp_l to [i, i + 1, i + 2]
+    set tmp_d to {k: tmp_s, v: i}
+    set i to i + 1
+end
+show i
+""",
 }
 
-# Smaller input sizes for Python-hosted interpreter/VM so benchmark completes in seconds
-INTERP_BENCHMARKS: dict[str, str] = {
-    "arithmetic_loop": BENCHMARKS["arithmetic_loop"].replace("100000", "10000"),
-    "function_calls": BENCHMARKS["function_calls"].replace("50000", "5000"),
-    "recursion_fib_30": BENCHMARKS["recursion_fib_30"].replace("30", "22"),
-    "string_ops": BENCHMARKS["string_ops"],
-}
+MODULE_HELPER = """
+function mix(a as number, b as number) -> number
+    return (a * 7 + b * 3) % 1000
+end
+"""
+
+MODULE_MAIN = """
+import "./helper.jav" as h
+set acc to 0
+set i to 0
+while i is below 5000
+    set acc to h.mix(i, acc)
+    set i to i + 1
+end
+show acc
+"""
 
 
-def best_ms(fn, *, runs: int = 3) -> float:
-    best = float("inf")
+def median_ms(fn, *, runs: int = 5) -> float:
+    samples: list[float] = []
     for _ in range(runs):
         t0 = time.perf_counter()
         fn()
-        best = min(best, (time.perf_counter() - t0) * 1000.0)
-    return best
+        samples.append((time.perf_counter() - t0) * 1000.0)
+    return statistics.median(samples)
+
+
+def run_benchmark(
+    name: str,
+    source: str,
+    tmp_dir: Path,
+    *,
+    helper_source: str | None = None,
+) -> None:
+    sub_dir = tmp_dir / name
+    sub_dir.mkdir(parents=True, exist_ok=True)
+    if helper_source is not None:
+        (sub_dir / "helper.jav").write_text(helper_source, encoding="utf-8")
+    src_file = sub_dir / "main.jav"
+    src_file.write_text(source, encoding="utf-8")
+
+    # Interpreter (in-process median of 3)
+    i_ms = median_ms(
+        lambda: Interpreter(output_fn=lambda _: None, search_paths=[sub_dir]).run_source(source, filename=str(src_file)),
+        runs=3,
+    )
+
+    # VM optimized (in-process median of 3, excluding compile time)
+    v_code = compile_source(source, filename=str(src_file), optimize=True)
+    v_ms = median_ms(
+        lambda: VirtualMachine(output_fn=lambda _: None, search_paths=[sub_dir], track_heap=False).execute(v_code, verify=False),
+        runs=3,
+    )
+
+    # Native builds (subprocess startup included! median of 5)
+    configs = [
+        ("O0", 0, True),
+        ("O1", 1, True),
+        ("O2", 2, True),
+        ("O2_noRA", 2, False),
+    ]
+    n_times: dict[str, float] = {}
+    compile_ms = 0.0
+    size_kb = 0.0
+    for label, lvl, use_ra in configs:
+        exe = sub_dir / f"bench_{label}"
+        build = compile_to_native(src_file, output_path=exe, opt_level=lvl, use_regalloc=use_ra)
+        if label == "O2":
+            compile_ms = build.compile_time_ms
+            size_kb = build.size_bytes / 1024.0
+        n_times[label] = median_ms(
+            lambda e=exe: subprocess.run([str(e)], capture_output=True, check=True),
+            runs=5,
+        )
+
+    print(
+        f"{name:<18} {i_ms:8.2f}ms {v_ms:8.2f}ms "
+        f"{n_times['O0']:7.2f}ms {n_times['O1']:7.2f}ms {n_times['O2']:7.2f}ms {n_times['O2_noRA']:7.2f}ms "
+        f"{compile_ms:7.1f}ms {size_kb:6.1f}KB"
+    )
 
 
 def main() -> None:
-    print(f"{'Benchmark':<18} {'Interp*':>9} {'VM Opt*':>9} {'Nat O0':>9} {'Nat O1':>9} {'Nat O2':>9} {'Compile':>9} {'Size(KB)':>9}")
-    print("-" * 92)
-    with tempfile.TemporaryDirectory(prefix="jav_bench_") as tmp:
+    print(
+        f"{'Benchmark':<18} {'Interp':>10} {'VM Opt':>10} "
+        f"{'Nat O0':>9} {'Nat O1':>9} {'Nat O2':>9} {'O2-noRA':>9} "
+        f"{'Compile':>9} {'Size':>8}"
+    )
+    print("-" * 100)
+    with tempfile.TemporaryDirectory(prefix="jav_bench_v07_") as tmp:
         tmp_dir = Path(tmp)
-        for name, native_src in BENCHMARKS.items():
-            py_src = INTERP_BENCHMARKS[name]
-            i_ms = best_ms(lambda: Interpreter(output_fn=lambda _: None).run_source(py_src, filename=name), runs=2)
-            v_code = compile_source(py_src, filename=name, optimize=True)
-            v_ms = best_ms(lambda: VirtualMachine(output_fn=lambda _: None, track_heap=False).execute(v_code, verify=False), runs=2)
+        for name, src in BENCHMARKS.items():
+            run_benchmark(name, src, tmp_dir)
+        run_benchmark("module_calls_5k", MODULE_MAIN, tmp_dir, helper_source=MODULE_HELPER)
 
-            src_file = tmp_dir / f"{name}.jav"
-            src_file.write_text(native_src, encoding="utf-8")
-
-            times: dict[int, float] = {}
-            compile_ms = 0.0
-            size_kb = 0.0
-            for lvl in (0, 1, 2):
-                exe = tmp_dir / f"{name}_O{lvl}"
-                build = compile_to_native(src_file, output_path=exe, opt_level=lvl)
-                if lvl == 2:
-                    compile_ms = build.compile_time_ms
-                    size_kb = build.size_bytes / 1024.0
-                times[lvl] = best_ms(
-                    lambda e=exe: subprocess.run([str(e)], capture_output=True, check=True),
-                    runs=3,
-                )
-
-            print(
-                f"{name:<18} {i_ms:8.2f}m {v_ms:8.2f}m "
-                f"{times[0]:8.2f}m {times[1]:8.2f}m {times[2]:8.2f}m "
-                f"{compile_ms:8.1f}m {size_kb:8.1f}"
-            )
-
-    print("\n* Note: For Interp & VM Opt, arithmetic_loop uses 10k iters (Native: 100k = 10x larger),")
-    print("  function_calls uses 5k iters (Native: 50k = 10x larger),")
-    print("  recursion_fib_30 uses fib(22) (Native: fib(30) = ~47x more calls!).")
+    print("\nNotes:")
+    print("- ALL engines run IDENTICAL source code and IDENTICAL iteration counts.")
+    print("- Interp & VM timings are in-process medians of 3 runs (excludes Python startup).")
+    print("- Native timings are full OS subprocess medians of 5 runs (includes process startup + ARC).")
+    print("- Compile time and executable size reported separately for Native -O2.")
 
 
 if __name__ == "__main__":
