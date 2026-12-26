@@ -22,7 +22,7 @@ from native.modules import load_module_graph
 from native.ownership import insert_arc_in_module, verify_ownership
 from native.target import TargetTriple, detect_host_target
 
-JAV_NATIVE_ABI_VERSION = 3
+JAV_NATIVE_ABI_VERSION = 4
 
 
 @dataclass(frozen=True)
@@ -77,10 +77,11 @@ def compile_to_native(
     debug: bool = False,
     use_regalloc: bool = True,
     sanitize_address: bool = False,
+    emit_asm_only: bool = False,
     target: TargetTriple | None = None,
     search_paths: list[Path] | None = None,
 ) -> NativeBuildResult:
-    """Compile a `.jav` source file (and local module deps) into a native executable."""
+    """Compile a `.jav` source file (and local module deps) into a native executable or `.s` asm."""
     t_start = time.perf_counter()
     resolved_src = source_path.resolve()
     if not resolved_src.is_file():
@@ -95,15 +96,16 @@ def compile_to_native(
         raise JavNativeCompileError(
             f"Unsupported native target: '{tgt.triple}'.",
             filename=str(source_path),
-            suggestion="Supported target in v0.7.0: x86_64-linux-sysv.",
+            suggestion="Supported targets in v0.9.0: x86_64-linux-sysv, aarch64-linux-aapcs64.",
         )
 
-    out_exe = (output_path or source_path.with_suffix("")).resolve()
+    default_out = source_path.with_suffix(".s") if emit_asm_only else source_path.with_suffix("")
+    out_exe = (output_path or default_out).resolve()
     if out_exe.exists() and out_exe.is_dir():
         raise JavNativeCompileError(
             f"Output path '{out_exe}' is a directory.",
             filename=str(source_path),
-            suggestion="Specify a file path for the executable with --output.",
+            suggestion="Specify a file path for the output with --output.",
         )
     out_exe.parent.mkdir(parents=True, exist_ok=True)
 
@@ -118,18 +120,20 @@ def compile_to_native(
     verify_ownership(ir_mod)
 
     asm_source = backend.emit_assembly(ir_mod, debug=debug, use_regalloc=use_regalloc)
-    runtime_lib = ensure_native_runtime(debug=debug, sanitize_address=sanitize_address)
-
-    with tempfile.TemporaryDirectory(prefix="jav_obj_") as tmp:
-        obj_path = Path(tmp) / "module.o"
-        backend.assemble(asm_source, obj_path, debug=debug)
-        link_executable(
-            obj_path,
-            out_exe,
-            runtime_lib=runtime_lib,
-            debug=debug,
-            sanitize_address=sanitize_address,
-        )
+    if emit_asm_only:
+        out_exe.write_text(asm_source, encoding="utf-8")
+    else:
+        with tempfile.TemporaryDirectory(prefix="jav_obj_") as tmp:
+            obj_path = Path(tmp) / "module.o"
+            backend.assemble(asm_source, obj_path, debug=debug)
+            runtime_lib = ensure_native_runtime(debug=debug, sanitize_address=sanitize_address)
+            link_executable(
+                obj_path,
+                out_exe,
+                runtime_lib=runtime_lib,
+                debug=debug,
+                sanitize_address=sanitize_address,
+            )
 
     elapsed_ms = (time.perf_counter() - t_start) * 1000.0
     size_bytes = out_exe.stat().st_size

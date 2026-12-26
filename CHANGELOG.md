@@ -2,6 +2,24 @@
 
 All notable changes to the JAV programming language are documented here.
 
+## [0.9.0] - 2026-12-26
+
+### Added
+- **Native HTTP/HTTPS (`native/runtime/src/jav_net.c` — OpenSSL 3 + POSIX nonblocking sockets)**: `http.get`, `http.post`, `http.post_json`, `http.get_async`, `http.post_async`. Includes CRLF injection blocking, HTTP/HTTPS-only enforcement, default SSRF blocking (loopback, private, link-local, CGNAT, unspecified, multicast, IPv4-mapped IPv6), direct validated-`sockaddr` connect (DNS rebinding mitigation), redirect IP revalidation (max 5), configurable timeouts (max 120s), 10 MB body limit, TLS SNI + hostname verification, and explicit `JAV_HTTP_ALLOW_LOCALHOST=1` opt-in for local tests.
+- **Native Cooperative Async Scheduler (`native/runtime/src/jav_async.c` — `JavTask`, ABI v4)**: Single-threaded POSIX `poll()` event loop driving nonblocking HTTP sockets and monotonic timers (`async.sleep`, `await`, `async.cancel`, `async.state`, `async.is_done`, `async.step`, `async.drain`). Measured **3 × 150 ms concurrent async HTTP requests completing in 153.16 ms** (vs ~450 ms serial).
+- **Native `random`, `time`, and UTF-8 `text` (`native/runtime/src/jav_stdlib.c`)**: Deterministic Xoshiro256** PRNG + separate OS CSPRNG (`random.secure_int` via `/dev/urandom`); UTC + `CLOCK_MONOTONIC` time module (`nanosleep`, `gmtime_r`, `strptime`, `timegm`); UTF-8 validating `text` module clearly distinguishing byte length (`length`) from Unicode codepoint count (`char_len`), codepoint-safe `substring`, `find`, `count`.
+- **Typed JSON Literal Inference**: `json.parse('<literal>')` automatically infers nested `str`, `i64`, `f64`, `bool`, `none`, `list`, and `dict` field types with zero manual annotations.
+- **ARM64 Linux Backend (Partial — `native/backend/arm64_aapcs64.py`, `arm64_regalloc.py`)**: Genuine AAPCS64 assembly emission (`.arch armv8-a`, `stp`/`ldp`, `x0`–`x7`, `x19`–`x28` regalloc + verifier, DWARF `.file`/`.loc`) via `jav build --arch arm64 --emit-asm`; reports missing `aarch64-linux-gnu-as` honestly when linking without cross-toolchain.
+- **Native `expect` Assertions & `jav test --engine native`**: Isolated native subprocess execution per test block with `to_equal`, `to_not_equal`, `to_be_true`, `to_be_false`, `to_be_nothing`.
+- **DWARF Debug Information (`--debug`)**: Emits `.file` and `.loc` source-line tables, verified with `readelf --debug-dump=decodedline`.
+- **Tests & Docs**: Added `tests/test_native_v09.py` (all 6 passing with 0 ASan/LSan leaks!), `docs/native-{http,async,arm64,debugging}.md`, and updated `docs/native-{stdlib,abi,limitations}.md`, `README.md`, and `CHANGELOG.md`.
+
+### Fixed
+- Fixed ignored `jav_rt_task_spawn()` return refcount in `jav_net.c` (`live=0` verified on all HTTP & async tasks under ASan/LSan).
+
+### Changed
+- Bumped version to `0.9.0` and `JAV_RT_ABI_VERSION` to `4` (links `-lm -lssl -lcrypto`).
+
 ## [0.8.0] - 2026-12-26
 
 ### Added

@@ -16,6 +16,7 @@ class IRType(str, Enum):
     DICT = "dict"       # Pointer to native JavDict object (ARC + GC-tracked)
     CLOSURE = "closure" # Pointer to native JavClosure object (ARC + GC-tracked)
     CELL = "cell"       # Pointer to mutable JavCell capture box (ARC + GC-tracked)
+    TASK = "task"       # Pointer to cooperative JavTask object (ARC + GC-tracked)
     NONE = "none"       # Constant 0 representing JAV `nothing`
     VOID = "void"       # Statement / no-return function result
 
@@ -25,7 +26,7 @@ class IRType(str, Enum):
 
     @property
     def is_refcounted(self) -> bool:
-        return self in (IRType.STR, IRType.LIST, IRType.DICT, IRType.CLOSURE, IRType.CELL)
+        return self in (IRType.STR, IRType.LIST, IRType.DICT, IRType.CLOSURE, IRType.CELL, IRType.TASK)
 
     def runtime_tag(self) -> int:
         """Numeric tag matching `JAV_TAG_*` in `native/runtime/include/jav_rt.h`."""
@@ -42,6 +43,7 @@ _TAG_MAP: dict[IRType, int] = {
     IRType.DICT: 6,
     IRType.CLOSURE: 7,
     IRType.CELL: 8,
+    IRType.TASK: 9,
     IRType.VOID: 0,
 }
 

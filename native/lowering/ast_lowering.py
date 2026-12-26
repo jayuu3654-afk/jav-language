@@ -91,6 +91,8 @@ class ASTLowerer:
         self._slot_dict_val_type: dict[int, IRType] = {}
         self._slot_dict_key_type: dict[int, IRType] = {}
         self._slot_list_elem_type: dict[int, IRType] = {}
+        self._slot_task_result_type: dict[int, IRType] = {}
+        self._slot_task_dict_fields: dict[int, dict[str, IRType]] = {}
         self._closure_sigs: dict[str, tuple[list[IRType], IRType]] = {}
         self._fn_return_closure_sig: dict[str, tuple[list[IRType], IRType]] = {}
         self._cell_vars: dict[str, tuple[IRSlot, IRType]] = {}  # var_name -> (cell_slot, inner_type)
@@ -293,6 +295,8 @@ class ASTLowerer:
         self._slot_dict_val_type = {}
         self._slot_dict_key_type = {}
         self._slot_list_elem_type = {}
+        self._slot_task_result_type = {}
+        self._slot_task_dict_fields = {}
         self._closure_sigs = {}
         self._cell_vars = {}
         self._exc_targets = []
@@ -659,6 +663,10 @@ class ASTLowerer:
                 elif val_slot.index in self._slot_list_elem_type:
                     self._list_elem_types[name] = self._slot_list_elem_type[val_slot.index]
                     self._slot_list_elem_type[target_slot.index] = self._slot_list_elem_type[val_slot.index]
+                if val_slot.ir_type == IRType.TASK and val_slot.index in self._slot_task_result_type:
+                    self._slot_task_result_type[target_slot.index] = self._slot_task_result_type[val_slot.index]
+                    if val_slot.index in self._slot_task_dict_fields:
+                        self._slot_task_dict_fields[target_slot.index] = dict(self._slot_task_dict_fields[val_slot.index])
                 if val_slot.ir_type == IRType.DICT:
                     fields = dict(self._slot_dict_fields.get(val_slot.index, {}))
                     self._dict_field_types[name] = fields
@@ -1049,7 +1057,28 @@ class ASTLowerer:
         if isinstance(stmt, ImportStmt):
             self._unsupported(f"import '{stmt.target}'", line, col)
         if isinstance(stmt, ExpectStmt):
-            self._unsupported("expect assertions", line, col)
+            actual = self._lower_expr(stmt.actual)
+            m = stmt.matcher
+            if m == "to_equal" and stmt.expected is not None:
+                expected = self._lower_expr(stmt.expected)
+                self._emit(IRInstr(op=IROp.EXPECT_EQ, args=(actual.index, expected.index), arg_types=(actual.ir_type, expected.ir_type), extra=self.filename, line=line, column=col))
+                self._emit_exc_check(line, col)
+                return
+            if m == "to_not_equal" and stmt.expected is not None:
+                expected = self._lower_expr(stmt.expected)
+                self._emit(IRInstr(op=IROp.EXPECT_NEQ, args=(actual.index, expected.index), arg_types=(actual.ir_type, expected.ir_type), extra=self.filename, line=line, column=col))
+                self._emit_exc_check(line, col)
+                return
+            if m in ("to_be_true", "to_be_false"):
+                ab = self._to_bool(actual, line, col)
+                self._emit(IRInstr(op=IROp.EXPECT_BOOL, args=(ab.index,), extra=(m == "to_be_true"), line=line, column=col))
+                self._emit_exc_check(line, col)
+                return
+            if m in ("to_be_nothing", "to_be_none"):
+                self._emit(IRInstr(op=IROp.EXPECT_NONE, args=(actual.index,), arg_types=(actual.ir_type,), line=line, column=col))
+                self._emit_exc_check(line, col)
+                return
+            self._unsupported(f"expect matcher '{m}'", line, col)
 
         self._unsupported(f"statement '{type(stmt).__name__}'", line, col)
 
@@ -1150,7 +1179,34 @@ class ASTLowerer:
             return dict_slot
 
         if isinstance(expr, AwaitExpr):
-            self._unsupported("await expressions", line, col)
+            task_slot = self._lower_expr(expr.operand)
+            if task_slot.ir_type != IRType.TASK:
+                raise JavNativeCompileError(
+                    f"Cannot await value of type '{task_slot.ir_type.value}' (expected a task).",
+                    filename=self.filename,
+                    line=line,
+                    column=col,
+                )
+            res_t = self._slot_task_result_type.get(task_slot.index, IRType.NONE)
+            if self._pending_type_hint is not None:
+                res_t = self._pending_type_hint
+            dst = self._cur_fn.new_slot("__await", res_t)  # type: ignore[union-attr]
+            self._emit(
+                IRInstr(
+                    op=IROp.AWAIT_TASK,
+                    dst=dst.index,
+                    args=(task_slot.index,),
+                    arg_types=(IRType.TASK,),
+                    extra=(res_t.runtime_tag(), self.filename),
+                    ir_type=res_t,
+                    line=line,
+                    column=col,
+                )
+            )
+            self._emit_exc_check(line, col)
+            if res_t == IRType.DICT and task_slot.index in self._slot_task_dict_fields:
+                self._slot_dict_fields[dst.index] = dict(self._slot_task_dict_fields[task_slot.index])
+            return dst
 
         if isinstance(expr, MemberExpr):
             # Native stdlib constants (e.g., `math.pi`, `math.e`)
@@ -1628,8 +1684,20 @@ class ASTLowerer:
             arg_slots.append(self._emit_const(IRType.I64, 0, line=line, col=col))
         elif spec.c_symbol == "jav_rt_json_write_file" and len(arg_slots) == 2:
             arg_slots.append(self._emit_const(IRType.I64, 2, line=line, col=col))
+        elif spec.c_symbol == "jav_rt_time_formatted_utc" and len(arg_slots) == 0:
+            arg_slots.append(self._emit_const(IRType.STR, "%Y-%m-%d %H:%M:%S UTC", line=line, col=col))
+        elif spec.c_symbol in ("jav_rt_http_get", "jav_rt_http_get_async"):
+            if len(arg_slots) == 1:
+                arg_slots.append(self._emit_const(IRType.NONE, None, line=line, col=col))
+            if len(arg_slots) == 2:
+                arg_slots.append(self._emit_const(IRType.F64, 10.0, line=line, col=col))
+        elif spec.c_symbol in ("jav_rt_http_post", "jav_rt_http_post_async", "jav_rt_http_post_json"):
+            if len(arg_slots) == 2:
+                arg_slots.append(self._emit_const(IRType.NONE, None, line=line, col=col))
+            if len(arg_slots) == 3:
+                arg_slots.append(self._emit_const(IRType.F64, 10.0, line=line, col=col))
 
-        # Cast numeric args to F64 when required by libm
+        # Cast numeric args to F64 when required by C signature
         if not spec.uses_box_val:
             casted: list[IRSlot] = []
             for s, exp_t in zip(arg_slots, spec.param_types):
@@ -1639,6 +1707,11 @@ class ASTLowerer:
             arg_slots = casted
 
         ret_t = spec.return_type
+        if spec.c_symbol == "jav_rt_random_choice":
+            if isinstance(arg_exprs[0], Identifier) and arg_exprs[0].name in self._list_elem_types:
+                ret_t = self._list_elem_types[arg_exprs[0].name]
+            elif arg_slots[0].index in self._slot_list_elem_type:
+                ret_t = self._slot_list_elem_type[arg_slots[0].index]
         if spec.has_expected_tag and self._pending_type_hint is not None:
             ret_t = self._pending_type_hint
 
@@ -1656,7 +1729,58 @@ class ASTLowerer:
             )
         )
         self._emit_exc_check(line, col)
+
+        # Propagate HTTP response dict field types automatically (`status`, `ok`, `body`, `headers`, `url`)
+        http_fields = {
+            "status": IRType.I64,
+            "ok": IRType.BOOL,
+            "body": IRType.STR,
+            "headers": IRType.DICT,
+            "url": IRType.STR,
+        }
+        if spec.c_symbol in ("jav_rt_http_get", "jav_rt_http_post", "jav_rt_http_post_json"):
+            self._slot_dict_fields[dst.index] = dict(http_fields)
+        elif spec.c_symbol in ("jav_rt_http_get_async", "jav_rt_http_post_async"):
+            self._slot_task_result_type[dst.index] = IRType.DICT
+            self._slot_task_dict_fields[dst.index] = dict(http_fields)
+        elif spec.c_symbol == "jav_rt_sleep_async":
+            self._slot_task_result_type[dst.index] = IRType.NONE
+
+        # Typed JSON literal inference: `json.parse('{"name": "Javed", "age": 16}')`
+        if spec.c_symbol == "jav_rt_json_parse_val" and arg_exprs and isinstance(arg_exprs[0], LiteralExpr) and isinstance(arg_exprs[0].value, str):
+            import json as _json
+            try:
+                sample = _json.loads(arg_exprs[0].value)
+                if isinstance(sample, dict):
+                    fields, children = self._infer_json_dict_schema(sample)
+                    self._slot_dict_fields[dst.index] = fields
+                    if children:
+                        self._slot_dict_child_fields[dst.index] = children
+            except (ValueError, TypeError):
+                pass
         return dst
+
+    def _infer_json_dict_schema(self, obj: dict[str, object]) -> tuple[dict[str, IRType], dict[str, dict[str, IRType]]]:
+        fields: dict[str, IRType] = {}
+        children: dict[str, dict[str, IRType]] = {}
+        for k, v in obj.items():
+            if isinstance(v, bool):
+                fields[k] = IRType.BOOL
+            elif isinstance(v, int):
+                fields[k] = IRType.I64
+            elif isinstance(v, float):
+                fields[k] = IRType.F64
+            elif isinstance(v, str):
+                fields[k] = IRType.STR
+            elif v is None:
+                fields[k] = IRType.NONE
+            elif isinstance(v, list):
+                fields[k] = IRType.LIST
+            elif isinstance(v, dict):
+                fields[k] = IRType.DICT
+                sub_f, _ = self._infer_json_dict_schema(v)
+                children[k] = sub_f
+        return fields, children
 
     def _find_free_vars(self, fn_stmt: FunctionStmt, outer_names: set[str]) -> list[str]:
         """Collect variable names referenced in `fn_stmt.body` from enclosing scope."""

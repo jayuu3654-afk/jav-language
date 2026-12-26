@@ -1,15 +1,6 @@
-# JAV Native ABI (`v0.8.0`, ABI v3, x86-64 System V AMD64)
+# JAV Native ABI (`v0.9.0`, ABI v4, x86-64 & ARM64)
 
-`JAV_RT_ABI_VERSION` is **`3`** (queried via `jav_rt_abi_version()`). ABI v2 binaries are not compatible with ABI v3 archives because `JavList` and `JavDict` embed `JavGCHeader`.
-
-## Calling Convention
-
-- Entry-module functions: `jav_fn_<name>`. Imported modules: `jav_fn_mod_<module>__<name>`.
-- Closure functions: hidden arg0 (`%rdi`) is `JavClosure*`; user args shift to `%rsi`..`%r9`. `fn_ptr` is at offset **`48`** inside `JavClosure`.
-- Entry point: C `main(void)` calls `jav_rt_init()`, `jav_fn___jav_main()`, `jav_rt_shutdown()`, returning exit code in `%rax`.
-- GP callee-saved allocator pool: `%rbx`, `%r12`–`%r15`.
-- SSE2 caller-saved allocator pool (non-call-crossing `f64` only): `%xmm8`–`%xmm15`.
-- Stack frames align `%rsp` to 16 bytes before every `call`.
+`JAV_RT_ABI_VERSION` is **`4`** (queried via `jav_rt_abi_version()`). ABI v3 archives are incompatible with ABI v4 because `JAV_TAG_TASK = 9` and scheduler/networking APIs were added.
 
 ## Value Tags (`jav_rt.h`)
 
@@ -24,16 +15,8 @@
 | `JAV_TAG_DICT` | `6` | `dict` | `JavDict*` (ARC + GC) |
 | `JAV_TAG_CLOSURE` | `7` | `closure` | `JavClosure*` (ARC + GC) |
 | `JAV_TAG_CELL` | `8` | `cell` | `JavCell*` (ARC + GC) |
+| `JAV_TAG_TASK` | `9` | `task` | `JavTask*` (ARC + GC) |
 
-## GC Header (`sizeof(JavGCHeader) == 48`)
+## Linking Dependencies (Linux x86-64)
 
-```c
-typedef struct JavGCHeader {
-    int64_t refcount;            // offset 0
-    int64_t gc_refs;             // offset 8
-    int64_t gc_kind;             // offset 16
-    int64_t gc_state;            // offset 24 (0=normal, 1=live, 2=dying)
-    struct JavGCHeader *gc_prev; // offset 32
-    struct JavGCHeader *gc_next; // offset 40
-} JavGCHeader;
-```
+Standalone native executables link `-lm -lssl -lcrypto` (OpenSSL 3 for HTTPS/TLS) plus standard `libc.so.6` and `libm.so.6`. **Zero `libpython` dependency.**

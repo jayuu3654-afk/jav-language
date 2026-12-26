@@ -24,7 +24,10 @@ class TargetTriple:
 
     @property
     def is_supported(self) -> bool:
-        return self.arch == "x86_64" and self.os_name == "linux" and self.abi == "sysv"
+        return self.os_name == "linux" and (
+            (self.arch == "x86_64" and self.abi == "sysv")
+            or (self.arch in ("aarch64", "arm64") and self.abi in ("aapcs64", "sysv"))
+        )
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -40,6 +43,7 @@ class TargetTriple:
 
 SUPPORTED_TARGETS: list[TargetTriple] = [
     TargetTriple(arch="x86_64", os_name="linux", abi="sysv", object_format="elf64", pointer_size=8),
+    TargetTriple(arch="aarch64", os_name="linux", abi="aapcs64", object_format="elf64", pointer_size=8),
 ]
 
 

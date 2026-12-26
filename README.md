@@ -6,7 +6,7 @@
 
 **JAV** is a simple, readable, beginner-friendly general-purpose programming language built from scratch in Python (no `eval()` or `exec()`, zero runtime dependencies).
 
-Current version: **`v0.8.0`** — includes the reference **tree-walking interpreter**, **bytecode compiler & optimized VM (`JBC v2`, v1-compatible)**, **logical heap & mark-and-sweep GC**, **cooperative `async`/`await`**, and an **x86-64 native compiler & runtime (`libjav_rt.a`, ABI v3)** with **ARC + trial-deletion cycle GC**, **ARC-safe `try`/`catch`**, **native closures**, **C11 stdlib (`math`, sandboxed `files`, pure-C11 `json`)**, **dictionaries**, **multi-module linking**, and **GP + SSE2 linear-scan register allocation** producing standalone ELF64 executables (~50.5 KB, zero Python at runtime).
+Current version: **`v0.9.0`** — includes the reference **tree-walking interpreter**, **bytecode compiler & optimized VM (`JBC v2`, v1-compatible)**, **x86-64 native compiler & runtime (`libjav_rt.a`, ABI v4)** with **ARC + trial-deletion cycle GC**, **ARC-safe `try`/`catch`**, **native closures**, **C11 stdlib (`math`, `files`, `json`, `random`, `time`, UTF-8 `text`, OpenSSL 3 SSRF-safe `http`)**, **cooperative `poll()` async/await + async HTTP**, **native `expect` & `jav test --engine native`**, **DWARF `.debug_line`**, **typed JSON inference**, **GP + SSE2 register allocation**, and a **partial ARM64 AAPCS64 assembly backend** (`--arch arm64 --emit-asm`).
 
 See [CHANGELOG.md](CHANGELOG.md), [JAV_LANGUAGE_SPECIFICATION.md](JAV_LANGUAGE_SPECIFICATION.md), [JAV_LONG_TERM_ARCHITECTURE.md](JAV_LONG_TERM_ARCHITECTURE.md), and [docs/index.md](docs/index.md).
 

@@ -1,4 +1,5 @@
 #define _XOPEN_SOURCE 700
+#define _DEFAULT_SOURCE
 #include "jav_rt.h"
 
 #include <ctype.h>
@@ -10,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #define JAV_MAX_FILE_BYTES (16 * 1024 * 1024)
@@ -775,4 +777,299 @@ int64_t jav_rt_json_write_file(JavStr *path, int64_t bits, int64_t tag, int64_t 
     int64_t ok = jav_rt_files_write(path, encoded, filename, line);
     jav_rt_str_release(encoded);
     return ok;
+}
+
+/* ---------- Native Random Module (Xoshiro256** PRNG + OS CSPRNG) ---------- */
+
+static uint64_t g_rng_state[4] = {
+    0x9e3779b97f4a7c15ULL, 0xbf58476d1ce4e5b9ULL,
+    0x94d049bb133111ebULL, 0x2545f4914f6cdd1dULL
+};
+static int g_rng_seeded = 0;
+
+static uint64_t splitmix64(uint64_t *x) {
+    uint64_t z = (*x += 0x9e3779b97f4a7c15ULL);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    return z ^ (z >> 31);
+}
+
+static uint64_t rotl64(uint64_t x, int k) { return (x << k) | (x >> (64 - k)); }
+
+void jav_rt_random_seed(int64_t seed) {
+    uint64_t sm = (uint64_t)seed;
+    for (int i = 0; i < 4; i++) g_rng_state[i] = splitmix64(&sm);
+    g_rng_seeded = 1;
+}
+
+static uint64_t rng_next_u64(void) {
+    if (!g_rng_seeded) {
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        jav_rt_random_seed((int64_t)ts.tv_nsec ^ ((int64_t)getpid() << 20));
+    }
+    uint64_t result = rotl64(g_rng_state[1] * 5, 7) * 9;
+    uint64_t t = g_rng_state[1] << 17;
+    g_rng_state[2] ^= g_rng_state[0];
+    g_rng_state[3] ^= g_rng_state[1];
+    g_rng_state[1] ^= g_rng_state[2];
+    g_rng_state[0] ^= g_rng_state[3];
+    g_rng_state[2] ^= t;
+    g_rng_state[3] = rotl64(g_rng_state[3], 45);
+    return result;
+}
+
+double jav_rt_random_f64(void) {
+    return (double)(rng_next_u64() >> 11) * (1.0 / 9007199254740992.0);
+}
+
+int64_t jav_rt_random_randint(int64_t low, int64_t high, const char *filename, int64_t line) {
+    if (low > high) {
+        jav_rt_panic_typed("RuntimeError", "random.randint minimum cannot be greater than maximum.", filename, line);
+        return 0;
+    }
+    uint64_t range = (uint64_t)high - (uint64_t)low + 1ULL;
+    if (range == 0) return (int64_t)rng_next_u64();
+    uint64_t limit = UINT64_MAX - (UINT64_MAX % range);
+    uint64_t r;
+    do { r = rng_next_u64(); } while (r >= limit);
+    return low + (int64_t)(r % range);
+}
+
+double jav_rt_random_uniform(double low, double high, const char *filename, int64_t line) {
+    if (low > high) {
+        jav_rt_panic_typed("RuntimeError", "random.uniform minimum cannot be greater than maximum.", filename, line);
+        return 0.0;
+    }
+    return low + (high - low) * jav_rt_random_f64();
+}
+
+int64_t jav_rt_random_choice(JavList *list, int64_t expected_tag, const char *filename, int64_t line) {
+    if (!list || list->length == 0) {
+        jav_rt_panic_typed("RuntimeError", "random.choice expects a non-empty list.", filename, line);
+        return 0;
+    }
+    int64_t idx = jav_rt_random_randint(0, list->length - 1, filename, line);
+    return jav_rt_list_get(list, idx, expected_tag, filename, line);
+}
+
+JavList *jav_rt_random_shuffle(JavList *list) {
+    JavList *out = jav_rt_list_new(list ? list->length : 4);
+    if (!list) return out;
+    for (int64_t i = 0; i < list->length; i++) {
+        jav_rt_list_append(out, list->items[i].bits, list->items[i].tag);
+    }
+    for (int64_t i = out->length - 1; i > 0; i--) {
+        int64_t j = (int64_t)(rng_next_u64() % (uint64_t)(i + 1));
+        JavBox tmp = out->items[i];
+        out->items[i] = out->items[j];
+        out->items[j] = tmp;
+    }
+    return out;
+}
+
+/* Separate OS CSPRNG using /dev/urandom */
+int64_t jav_rt_random_secure_i64(int64_t low, int64_t high, const char *filename, int64_t line) {
+    if (low > high) {
+        jav_rt_panic_typed("RuntimeError", "random.secure_int minimum cannot be greater than maximum.", filename, line);
+        return 0;
+    }
+    FILE *fp = fopen("/dev/urandom", "rb");
+    if (!fp) {
+        jav_rt_panic_typed("RuntimeError", "Could not open OS CSPRNG source (/dev/urandom).", filename, line);
+        return 0;
+    }
+    uint64_t range = (uint64_t)high - (uint64_t)low + 1ULL;
+    uint64_t r = 0;
+    if (fread(&r, sizeof(r), 1, fp) != 1) {
+        fclose(fp);
+        jav_rt_panic_typed("RuntimeError", "Failed reading OS CSPRNG bytes.", filename, line);
+        return 0;
+    }
+    fclose(fp);
+    if (range == 0) return (int64_t)r;
+    return low + (int64_t)(r % range);
+}
+
+/* ---------- Native Time Module (UTC + Monotonic) ---------- */
+
+double jav_rt_time_now(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+
+double jav_rt_time_monotonic_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+}
+
+void jav_rt_time_sleep(double seconds, const char *filename, int64_t line) {
+    if (seconds < 0.0 || !isfinite(seconds) || seconds > 3600.0) {
+        jav_rt_panic_typed("RuntimeError", "time.sleep duration must be between 0 and 3600 seconds.", filename, line);
+        return;
+    }
+    struct timespec req;
+    req.tv_sec = (time_t)seconds;
+    req.tv_nsec = (long)((seconds - (double)req.tv_sec) * 1e9);
+    nanosleep(&req, NULL);
+}
+
+double jav_rt_time_to_ms(double seconds) { return seconds * 1000.0; }
+double jav_rt_time_to_sec(double ms)     { return ms / 1000.0; }
+
+int64_t jav_rt_time_year(void) {
+    time_t t = time(NULL);
+    struct tm ut;
+    gmtime_r(&t, &ut);
+    return (int64_t)ut.tm_year + 1900;
+}
+
+int64_t jav_rt_time_month(void) {
+    time_t t = time(NULL);
+    struct tm ut;
+    gmtime_r(&t, &ut);
+    return (int64_t)ut.tm_mon + 1;
+}
+
+int64_t jav_rt_time_day(void) {
+    time_t t = time(NULL);
+    struct tm ut;
+    gmtime_r(&t, &ut);
+    return (int64_t)ut.tm_mday;
+}
+
+JavStr *jav_rt_time_formatted_utc(JavStr *fmt) {
+    const char *pattern = (fmt && fmt->length > 0) ? fmt->data : "%Y-%m-%d %H:%M:%S UTC";
+    time_t t = time(NULL);
+    struct tm ut;
+    gmtime_r(&t, &ut);
+    char buf[256];
+    size_t n = strftime(buf, sizeof(buf), pattern, &ut);
+    return jav_rt_str_from_len(buf, (int64_t)n);
+}
+
+double jav_rt_time_parse_utc(JavStr *text, JavStr *fmt, const char *filename, int64_t line) {
+    if (!text || !fmt) {
+        jav_rt_panic_typed("DataError", "time.parse_utc expects text and format.", filename, line);
+        return 0.0;
+    }
+    struct tm parsed;
+    memset(&parsed, 0, sizeof(parsed));
+    char *end = strptime(text->data, fmt->data, &parsed);
+    if (!end || *end != '\0') {
+        jav_rt_panic_typed("DataError", "Date/time text does not match the specified format.", filename, line);
+        return 0.0;
+    }
+    return (double)timegm(&parsed);
+}
+
+/* ---------- Native UTF-8 Text Module ---------- */
+
+static int utf8_seq_len(const unsigned char *p, size_t rem, uint32_t *out_cp) {
+    if (rem == 0) return 0;
+    unsigned char b0 = p[0];
+    if (b0 < 0x80) {
+        if (out_cp) *out_cp = b0;
+        return 1;
+    }
+    if ((b0 & 0xE0) == 0xC0 && rem >= 2 && (p[1] & 0xC0) == 0x80) {
+        uint32_t cp = ((uint32_t)(b0 & 0x1F) << 6) | (uint32_t)(p[1] & 0x3F);
+        if (cp < 0x80) return -1; /* overlong */
+        if (out_cp) *out_cp = cp;
+        return 2;
+    }
+    if ((b0 & 0xF0) == 0xE0 && rem >= 3 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80) {
+        uint32_t cp = ((uint32_t)(b0 & 0x0F) << 12) | ((uint32_t)(p[1] & 0x3F) << 6) | (uint32_t)(p[2] & 0x3F);
+        if (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF)) return -1; /* overlong or surrogate */
+        if (out_cp) *out_cp = cp;
+        return 3;
+    }
+    if ((b0 & 0xF8) == 0xF0 && rem >= 4 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80 && (p[3] & 0xC0) == 0x80) {
+        uint32_t cp = ((uint32_t)(b0 & 0x07) << 18) | ((uint32_t)(p[1] & 0x3F) << 12) |
+                      ((uint32_t)(p[2] & 0x3F) << 6) | (uint32_t)(p[3] & 0x3F);
+        if (cp < 0x10000 || cp > 0x10FFFF) return -1;
+        if (out_cp) *out_cp = cp;
+        return 4;
+    }
+    return -1;
+}
+
+int64_t jav_rt_text_is_valid_utf8(JavStr *s) {
+    if (!s) return 1;
+    size_t i = 0, n = (size_t)s->length;
+    while (i < n) {
+        int step = utf8_seq_len((const unsigned char *)s->data + i, n - i, NULL);
+        if (step <= 0) return 0;
+        i += (size_t)step;
+    }
+    return 1;
+}
+
+int64_t jav_rt_text_char_len(JavStr *s, const char *filename, int64_t line) {
+    if (!s) return 0;
+    size_t i = 0, n = (size_t)s->length;
+    int64_t count = 0;
+    while (i < n) {
+        int step = utf8_seq_len((const unsigned char *)s->data + i, n - i, NULL);
+        if (step <= 0) {
+            jav_rt_panic_typed("DataError", "Invalid UTF-8 byte sequence in text.", filename, line);
+            return 0;
+        }
+        i += (size_t)step;
+        count++;
+    }
+    return count;
+}
+
+JavStr *jav_rt_text_substring(JavStr *s, int64_t start, int64_t end, const char *filename, int64_t line) {
+    if (!s) return jav_rt_str_from_cstr("");
+    int64_t total_chars = jav_rt_text_char_len(s, filename, line);
+    if (jav_rt_exc_has()) return jav_rt_str_from_cstr("");
+    if (start < 0) start = total_chars + start;
+    if (end < 0) end = total_chars + end;
+    if (start < 0) start = 0;
+    if (end > total_chars) end = total_chars;
+    if (start >= end) return jav_rt_str_from_cstr("");
+
+    size_t i = 0, n = (size_t)s->length;
+    size_t byte_start = 0, byte_end = n;
+    int64_t cp_idx = 0;
+    while (i < n) {
+        if (cp_idx == start) byte_start = i;
+        if (cp_idx == end) { byte_end = i; break; }
+        int step = utf8_seq_len((const unsigned char *)s->data + i, n - i, NULL);
+        if (step <= 0) break;
+        i += (size_t)step;
+        cp_idx++;
+    }
+    return jav_rt_str_from_len(s->data + byte_start, (int64_t)(byte_end - byte_start));
+}
+
+int64_t jav_rt_text_find(JavStr *s, JavStr *sub) {
+    if (!s || !sub) return -1;
+    const char *p = strstr(s->data, sub->data);
+    if (!p) return -1;
+    size_t byte_off = (size_t)(p - s->data);
+    size_t i = 0;
+    int64_t cp = 0;
+    while (i < byte_off) {
+        int step = utf8_seq_len((const unsigned char *)s->data + i, byte_off - i, NULL);
+        i += step > 0 ? (size_t)step : 1;
+        cp++;
+    }
+    return cp;
+}
+
+int64_t jav_rt_text_count(JavStr *s, JavStr *sub) {
+    if (!s || !sub || sub->length == 0) return 0;
+    int64_t count = 0;
+    const char *p = s->data;
+    const char *found;
+    while ((found = strstr(p, sub->data)) != NULL) {
+        count++;
+        p = found + sub->length;
+    }
+    return count;
 }

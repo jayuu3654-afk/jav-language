@@ -42,6 +42,7 @@ OWNED_PRODUCER_OPS: frozenset[IROp] = frozenset(
         IROp.CLOSURE_GET_ENV,
         IROp.CALL_CLOSURE,
         IROp.STDLIB_CALL,
+        IROp.AWAIT_TASK,
         IROp.CALL,
     }
 )

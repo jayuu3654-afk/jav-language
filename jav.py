@@ -19,6 +19,7 @@ from compiler.runtime import format_value
 from formatter import format_file, format_path
 from native import (
     SUPPORTED_TARGETS,
+    TargetTriple,
     compile_source_to_ir,
     compile_to_native,
     detect_host_target,
@@ -41,7 +42,8 @@ Usage:
   python jav.py run <file.jav> --engine vm   Run using the JAV Bytecode VM
   python jav.py run <file.jav> --engine native
                                              Compile natively and run executable
-  python jav.py build <file.jav> [-o <exe>]  Build a standalone native executable (default: native)
+  python jav.py build <file.jav> [-o <exe>] [--arch x86_64|arm64] [--emit-asm] [--debug]
+                                             Build a standalone native executable (default: native)
   python jav.py run <file.jbc>               Verify and execute compiled bytecode
   python jav.py compile <file.jav> [--output <out.jbc>] [--optimize]
                                              Compile JAV source to .jbc bytecode
@@ -77,6 +79,8 @@ Options:
   --debug                                    Show full Python traceback on errors
   --engine <interpreter|vm|native>           Select execution engine for `run`
   --target <bytecode|native>                 Select compilation target for `compile`
+  --arch <x86_64|arm64>                      Target architecture for `build` / `compile`
+  --emit-asm                                 Write generated assembly (.s) instead of linking
   -O0 | -O1 | -O2                            Native optimization level (default: -O1)
   --no-regalloc                              Disable linear-scan register allocation
   --optimize                                 Enable constant folding & peephole optimizer
@@ -229,33 +233,51 @@ def cmd_compile(
     optimize: bool = False,
     opt_level: int = 1,
     use_regalloc: bool = True,
+    emit_asm_only: bool = False,
 ) -> int:
-    """Handle `jav compile <file.jav> [--target bytecode|native] [--output <out>] [-O0|-O1|-O2]`."""
+    """Handle `jav compile` / `jav build` with `--target`, `--arch`, `--emit-asm`, `--debug`."""
     try:
         target_arg, rest = _extract_flag_value(args, "--target")
+        arch_arg, rest = _extract_flag_value(rest, "--arch")
         output_arg, rest = _extract_flag_value(rest, "--output")
         if output_arg is None:
             output_arg, rest = _extract_flag_value(rest, "-o")
         target = (target_arg or "bytecode").lower()
         if not rest:
             print(
-                "Error: Missing source file path for 'compile'.\n\nSuggestion: Run like: python jav.py compile examples/hello.jav",
+                "Error: Missing source file path for 'compile'.\n\nSuggestion: Run like: jav build examples/hello.jav",
                 file=sys.stderr,
             )
             return 1
         src_path, _ = _read_source_file(rest[0])
 
         if target == "native":
+            tgt = None
+            if arch_arg:
+                arch_low = arch_arg.lower()
+                if arch_low in ("x86_64", "amd64"):
+                    tgt = TargetTriple(arch="x86_64", os_name="linux", abi="sysv", object_format="elf64")
+                elif arch_low in ("arm64", "aarch64"):
+                    tgt = TargetTriple(arch="aarch64", os_name="linux", abi="aapcs64", object_format="elf64")
+                else:
+                    raise JavError(
+                        f"Unknown target architecture: '{arch_arg}'.",
+                        filename="<cli>",
+                        suggestion="Use '--arch x86_64' or '--arch arm64'.",
+                    )
             out_path = Path(output_arg) if output_arg else None
             build = compile_to_native(
                 src_path,
                 output_path=out_path,
-                opt_level=opt_level,
+                opt_level=0 if (debug and opt_level == 1) else opt_level,
                 debug=debug,
                 use_regalloc=use_regalloc,
+                emit_asm_only=emit_asm_only,
+                target=tgt,
             )
+            kind_lbl = "assembly" if emit_asm_only else "native executable"
             print(
-                f"Compiled native executable: {build.executable_path}\n"
+                f"Compiled {kind_lbl}: {build.executable_path}\n"
                 f"  target:    {build.target_triple}\n"
                 f"  mode:      {'debug' if build.debug else 'release'} (-O{build.opt_level})\n"
                 f"  abi:       v{build.abi_version}\n"
@@ -338,18 +360,28 @@ _COMMAND_HELP: dict[str, str] = {
         "  jav run hello.jav --engine vm --optimize"
     ),
     "build": (
-        "Usage: jav build <file.jav> [-o <output>] [-O0|-O1|-O2] [--no-regalloc] [--debug]\n"
+        "Usage: jav build <file.jav> [-o <output>] [--arch x86_64|arm64] [--emit-asm] [-O0|-O1|-O2] [--no-regalloc] [--debug]\n"
         "Build a standalone native ELF64 executable (default target: native).\n"
         "Examples:\n"
         "  jav build hello.jav\n"
-        "  jav build app.jav -o my_app -O2"
+        "  jav build app.jav -o my_app -O2 --debug\n"
+        "  jav build app.jav --arch arm64 --emit-asm"
     ),
     "test": (
-        "Usage: jav test [<file_or_dir>] [--verbose]\n"
+        "Usage: jav test [<file_or_dir>] [--engine interpreter|vm|native] [--verbose]\n"
         "Discover and run native JAV test blocks.\n"
         "Examples:\n"
         "  jav test\n"
-        "  jav test myfile.jav --verbose"
+        "  jav test myfile.jav --verbose\n"
+        "  jav test myfile.jav --engine native"
+    ),
+    "async": (
+        "Native cooperative async/await & nonblocking HTTP:\n"
+        "  import http\n"
+        "  import async\n"
+        "  set t1 to http.get_async(\"https://example.com\")\n"
+        "  set r1 to await t1\n"
+        "Note: Cooperative single-threaded scheduling (not parallel OS threads)."
     ),
     "check": (
         "Usage: jav check <file.jav>\n"
@@ -638,8 +670,85 @@ def cmd_analyze(args: list[str]) -> int:
     return 0
 
 
-def cmd_test(args: list[str], *, sandbox_dir: str | None = None) -> int:
-    """Handle `jav test [<path>] [--verbose]`."""
+def _run_native_tests(target: Path | None, *, verbose: bool = False) -> int:
+    """Compile and execute each JAV `test` block in an isolated native process."""
+    import subprocess as _sp
+    import tempfile as _tf
+    import time as _time
+
+    root = (target or Path.cwd()).resolve()
+    files = [root] if root.is_file() else sorted(root.rglob("*.jav"))
+    passed = failed = 0
+    t_all = _time.perf_counter()
+
+    for fpath in files:
+        if fpath.name.startswith("."):
+            continue
+        src = fpath.read_text(encoding="utf-8")
+        lines = src.splitlines()
+        tokens = Lexer(src, filename=str(fpath)).tokenize()
+        prog = Parser(tokens, filename=str(fpath), source_lines=lines).parse()
+        from compiler.ast_nodes import TestStmt
+
+        test_blocks = [s for s in prog.statements if isinstance(s, TestStmt)]
+        if not test_blocks:
+            continue
+
+        # Extract non-test source lines by replacing test headers/bodies carefully using AST line ranges
+        # (preserve imports, helper functions, and constants cleanly)
+        test_ranges: list[tuple[int, int]] = []
+        for tb in test_blocks:
+            end_line = tb.line
+            for st in tb.body:
+                end_line = max(end_line, st.line)
+            # Find matching `end` line after last body statement
+            search_i = end_line
+            while search_i < len(lines) and lines[search_i].strip() != "end":
+                search_i += 1
+            test_ranges.append((tb.line, search_i + 1))
+
+        kept_lines = list(lines)
+        for s_ln, e_ln in test_ranges:
+            for li in range(s_ln - 1, min(e_ln, len(kept_lines))):
+                kept_lines[li] = ""
+        preamble = "\n".join(kept_lines)
+
+        for tb, (s_ln, e_ln) in zip(test_blocks, test_ranges):
+            body_text = "\n".join(lines[s_ln : max(s_ln, e_ln - 1)])
+            combined = preamble + "\n" + body_text + "\n"
+            t0 = _time.perf_counter()
+            with _tf.TemporaryDirectory(prefix="jav_ntest_") as tmp:
+                t_src = Path(tmp) / fpath.name
+                t_exe = Path(tmp) / "test_bin"
+                t_src.write_text(combined, encoding="utf-8")
+                try:
+                    compile_to_native(t_src, output_path=t_exe, opt_level=0)
+                    proc = _sp.run([str(t_exe)], cwd=str(fpath.parent), capture_output=True, text=True, timeout=20)
+                except Exception as exc:
+                    failed += 1
+                    print(f"ERROR {fpath}:{tb.line}  {tb.name}\n      {exc}")
+                    continue
+                dur = (_time.perf_counter() - t0) * 1000.0
+                if proc.returncode == 0:
+                    passed += 1
+                    if verbose:
+                        print(f"PASS  {fpath}:{tb.line}  {tb.name} ({dur:.2f}ms)")
+                else:
+                    failed += 1
+                    msg = proc.stderr.strip().splitlines()[-1] if proc.stderr.strip() else f"exit {proc.returncode}"
+                    print(f"FAIL  {fpath}:{tb.line}  {tb.name}\n      {msg}")
+
+    total = passed + failed
+    if total == 0:
+        print("No JAV test blocks found.")
+        return 0
+    elapsed = (_time.perf_counter() - t_all) * 1000.0
+    print(f"\nNative Tests: {passed} passed, {failed} failed ({total} total in {elapsed:.2f}ms)")
+    return 0 if failed == 0 else 1
+
+
+def cmd_test(args: list[str], *, sandbox_dir: str | None = None, engine: str = "interpreter") -> int:
+    """Handle `jav test [<path>] [--engine interpreter|native] [--verbose]`."""
     verbose = "--verbose" in args or "-v" in args
     positional = [a for a in args if a not in ("--verbose", "-v")]
     target = Path(positional[0]) if positional else None
@@ -647,6 +756,9 @@ def cmd_test(args: list[str], *, sandbox_dir: str | None = None) -> int:
     if target is not None and not target.exists():
         print(f"Error: Test path not found: {target}", file=sys.stderr)
         return 1
+
+    if engine == "native":
+        return _run_native_tests(target, verbose=verbose)
 
     sandbox_root = Path(sandbox_dir).resolve() if sandbox_dir else None
     suite = run_tests(target, sandbox_root=sandbox_root)
@@ -775,6 +887,10 @@ def main(argv: list[str] | None = None) -> int:
     if "--no-regalloc" in args:
         use_regalloc = False
         args.remove("--no-regalloc")
+    emit_asm_only = False
+    if "--emit-asm" in args:
+        emit_asm_only = True
+        args.remove("--emit-asm")
 
     try:
         sandbox_dir, args = _extract_flag_value(args, "--sandbox")
@@ -810,7 +926,14 @@ def main(argv: list[str] | None = None) -> int:
         build_args = list(rest)
         if "--target" not in build_args:
             build_args.extend(["--target", "native"])
-        return cmd_compile(build_args, debug=debug, optimize=optimize, opt_level=opt_level, use_regalloc=use_regalloc)
+        return cmd_compile(
+            build_args,
+            debug=debug,
+            optimize=optimize,
+            opt_level=opt_level,
+            use_regalloc=use_regalloc,
+            emit_asm_only=emit_asm_only,
+        )
 
     if command == "repl":
         return start_repl(debug=debug)
@@ -833,7 +956,14 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     if command == "compile":
-        return cmd_compile(rest, debug=debug, optimize=optimize, opt_level=opt_level, use_regalloc=use_regalloc)
+        return cmd_compile(
+            rest,
+            debug=debug,
+            optimize=optimize,
+            opt_level=opt_level,
+            use_regalloc=use_regalloc,
+            emit_asm_only=emit_asm_only,
+        )
 
     if command == "inspect-ir":
         return cmd_inspect_ir(rest, opt_level=opt_level, debug=debug)
@@ -881,7 +1011,7 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_analyze(rest)
 
     if command == "test":
-        return cmd_test(rest, sandbox_dir=sandbox_dir)
+        return cmd_test(rest, sandbox_dir=sandbox_dir, engine=engine)
 
     if command in ("init", "install", "uninstall", "list", "update"):
         try:

@@ -1,4 +1,4 @@
-"""Authoritative registry of native stdlib modules (`math`, `files`, `json`)."""
+"""Authoritative registry of native C11 standard library modules for JAV v0.9.0."""
 
 from __future__ import annotations
 
@@ -17,10 +17,10 @@ class NativeStdlibFn:
     param_types: tuple[IRType, ...]
     return_type: IRType
     min_args: int | None = None
-    has_loc: bool = False       # appends (filename, line) C args
+    has_loc: bool = False
     returns_f64_xmm: bool = False
-    has_expected_tag: bool = False  # for json.parse / json.read_file
-    uses_box_val: bool = False      # for json.stringify / json.write_file
+    has_expected_tag: bool = False
+    uses_box_val: bool = False
 
 
 NATIVE_STDLIB_CONSTANTS: dict[str, dict[str, tuple[IRType, Any]]] = {
@@ -70,6 +70,62 @@ NATIVE_STDLIB_FUNCTIONS: dict[str, dict[str, NativeStdlibFn]] = {
         "read_json": NativeStdlibFn("jav_rt_json_read_file_val", (IRType.STR,), IRType.DICT, has_loc=True, has_expected_tag=True),
         "write_file": NativeStdlibFn("jav_rt_json_write_file", (IRType.STR, IRType.NONE), IRType.BOOL, min_args=2, has_loc=True, uses_box_val=True),
         "write_json": NativeStdlibFn("jav_rt_json_write_file", (IRType.STR, IRType.NONE), IRType.BOOL, min_args=2, has_loc=True, uses_box_val=True),
+    },
+    "random": {
+        "seed": NativeStdlibFn("jav_rt_random_seed", (IRType.I64,), IRType.NONE),
+        "random": NativeStdlibFn("jav_rt_random_f64", (), IRType.F64, returns_f64_xmm=True),
+        "decimal": NativeStdlibFn("jav_rt_random_f64", (), IRType.F64, returns_f64_xmm=True),
+        "randint": NativeStdlibFn("jav_rt_random_randint", (IRType.I64, IRType.I64), IRType.I64, has_loc=True),
+        "number": NativeStdlibFn("jav_rt_random_randint", (IRType.I64, IRType.I64), IRType.I64, has_loc=True),
+        "uniform": NativeStdlibFn("jav_rt_random_uniform", (IRType.F64, IRType.F64), IRType.F64, has_loc=True, returns_f64_xmm=True),
+        "choice": NativeStdlibFn("jav_rt_random_choice", (IRType.LIST,), IRType.I64, has_loc=True, has_expected_tag=True),
+        "shuffle": NativeStdlibFn("jav_rt_random_shuffle", (IRType.LIST,), IRType.LIST),
+        "secure_int": NativeStdlibFn("jav_rt_random_secure_i64", (IRType.I64, IRType.I64), IRType.I64, has_loc=True),
+    },
+    "time": {
+        "now": NativeStdlibFn("jav_rt_time_now", (), IRType.F64, returns_f64_xmm=True),
+        "monotonic_ms": NativeStdlibFn("jav_rt_time_monotonic_ms", (), IRType.F64, returns_f64_xmm=True),
+        "sleep": NativeStdlibFn("jav_rt_time_sleep", (IRType.F64,), IRType.NONE, has_loc=True),
+        "to_ms": NativeStdlibFn("jav_rt_time_to_ms", (IRType.F64,), IRType.F64, returns_f64_xmm=True),
+        "to_sec": NativeStdlibFn("jav_rt_time_to_sec", (IRType.F64,), IRType.F64, returns_f64_xmm=True),
+        "year": NativeStdlibFn("jav_rt_time_year", (), IRType.I64),
+        "month": NativeStdlibFn("jav_rt_time_month", (), IRType.I64),
+        "day": NativeStdlibFn("jav_rt_time_day", (), IRType.I64),
+        "formatted": NativeStdlibFn("jav_rt_time_formatted_utc", (IRType.STR,), IRType.STR, min_args=0),
+        "parse_utc": NativeStdlibFn("jav_rt_time_parse_utc", (IRType.STR, IRType.STR), IRType.F64, has_loc=True, returns_f64_xmm=True),
+    },
+    "text": {
+        "upper": NativeStdlibFn("jav_rt_str_upper", (IRType.STR,), IRType.STR),
+        "lower": NativeStdlibFn("jav_rt_str_lower", (IRType.STR,), IRType.STR),
+        "trim": NativeStdlibFn("jav_rt_str_trim", (IRType.STR,), IRType.STR),
+        "split": NativeStdlibFn("jav_rt_str_split", (IRType.STR, IRType.STR), IRType.LIST),
+        "join": NativeStdlibFn("jav_rt_str_join", (IRType.LIST, IRType.STR), IRType.STR),
+        "replace": NativeStdlibFn("jav_rt_str_replace", (IRType.STR, IRType.STR, IRType.STR), IRType.STR),
+        "starts_with": NativeStdlibFn("jav_rt_str_starts_with", (IRType.STR, IRType.STR), IRType.BOOL),
+        "ends_with": NativeStdlibFn("jav_rt_str_ends_with", (IRType.STR, IRType.STR), IRType.BOOL),
+        "contains": NativeStdlibFn("jav_rt_str_contains", (IRType.STR, IRType.STR), IRType.BOOL),
+        "length": NativeStdlibFn("jav_rt_str_len", (IRType.STR,), IRType.I64),
+        "char_len": NativeStdlibFn("jav_rt_text_char_len", (IRType.STR,), IRType.I64, has_loc=True),
+        "is_valid_utf8": NativeStdlibFn("jav_rt_text_is_valid_utf8", (IRType.STR,), IRType.BOOL),
+        "substring": NativeStdlibFn("jav_rt_text_substring", (IRType.STR, IRType.I64, IRType.I64), IRType.STR, has_loc=True),
+        "find": NativeStdlibFn("jav_rt_text_find", (IRType.STR, IRType.STR), IRType.I64),
+        "count": NativeStdlibFn("jav_rt_text_count", (IRType.STR, IRType.STR), IRType.I64),
+        "repeat": NativeStdlibFn("jav_rt_str_repeat", (IRType.STR, IRType.I64), IRType.STR),
+    },
+    "http": {
+        "get": NativeStdlibFn("jav_rt_http_get", (IRType.STR, IRType.DICT, IRType.F64), IRType.DICT, min_args=1, has_loc=True),
+        "post": NativeStdlibFn("jav_rt_http_post", (IRType.STR, IRType.STR, IRType.DICT, IRType.F64), IRType.DICT, min_args=2, has_loc=True),
+        "post_json": NativeStdlibFn("jav_rt_http_post_json", (IRType.STR, IRType.NONE, IRType.DICT, IRType.F64), IRType.DICT, min_args=2, has_loc=True, uses_box_val=True),
+        "get_async": NativeStdlibFn("jav_rt_http_get_async", (IRType.STR, IRType.DICT, IRType.F64), IRType.TASK, min_args=1, has_loc=True),
+        "post_async": NativeStdlibFn("jav_rt_http_post_async", (IRType.STR, IRType.STR, IRType.DICT, IRType.F64), IRType.TASK, min_args=2, has_loc=True),
+    },
+    "async": {
+        "sleep": NativeStdlibFn("jav_rt_sleep_async", (IRType.F64,), IRType.TASK),
+        "cancel": NativeStdlibFn("jav_rt_task_cancel", (IRType.TASK,), IRType.NONE),
+        "state": NativeStdlibFn("jav_rt_task_state", (IRType.TASK,), IRType.I64),
+        "is_done": NativeStdlibFn("jav_rt_task_is_done", (IRType.TASK,), IRType.BOOL),
+        "step": NativeStdlibFn("jav_rt_scheduler_step", (), IRType.NONE),
+        "drain": NativeStdlibFn("jav_rt_scheduler_drain", (), IRType.NONE),
     },
 }
 

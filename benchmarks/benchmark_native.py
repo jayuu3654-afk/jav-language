@@ -156,6 +156,27 @@ while i is below 5000
 end
 show math.floor(s)
 """,
+    "random_5k": """
+import random
+set acc to 0
+set i to 0
+while i is below 5000
+    set acc to acc + random.number(1, 100)
+    set i to i + 1
+end
+show acc
+""",
+    "text_2k": """
+import text
+set total to 0
+set i to 0
+while i is below 2000
+    set s to text.upper("jav-" + to_text(i))
+    set total to total + text.length(s)
+    set i to i + 1
+end
+show total
+""",
 }
 
 MODULE_HELPER = """

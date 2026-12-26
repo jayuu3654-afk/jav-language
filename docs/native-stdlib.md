@@ -1,29 +1,18 @@
-# Native Standard Library (`math`, `files`, `json`)
+# Native Standard Library (`v0.9.0`)
 
-Implemented directly in standard C11 (`native/runtime/src/jav_stdlib.c`) and registered in `native/stdlib/module_registry.py`. Zero Python dependencies in generated executables.
+All modules below are implemented directly in standard C11 (`jav_stdlib.c`, `jav_net.c`, `jav_async.c`) and registered in `native/stdlib/module_registry.py`. Zero Python dependencies at runtime.
 
-## `import math` (backed by `libm`)
+## Implemented Native Modules
 
-- Constants: `math.pi`, `math.e`.
-- Functions: `sqrt(x)`, `pow(base, exp)`, `floor(x)`, `ceil(x)`, `round(x[, digits])`, `abs(x)`, `min(a, b)`, `max(a, b)`, `sin(x)`, `cos(x)`, `tan(x)`, `log(x)`, `exp(x)`.
-- `math.round` uses decimal formatting round-trip to match Python rounding (e.g. `math.round(3.14159, 2) == 3.14`).
-- Domain errors (`math.sqrt(-4)`, `math.log(0)`, `math.pow(0, -1)`) raise catchable typed exceptions when inside `try`/`catch`.
+1. **`import math`** (`libm`): `pi`, `e`, `sqrt`, `pow`, `floor`, `ceil`, `round`, `abs`, `min`, `max`, `sin`, `cos`, `tan`, `log`, `exp`.
+2. **`import files`** (sandboxed POSIX): `exists`, `is_file`, `is_dir`, `file_size`, `read`/`read_text`, `write`/`write_text`, `append`/`append_text`, `delete_file`, `make_dir`/`create_directory`, `list_dir`/`list_directory`.
+3. **`import json`** (pure C11): `parse` (with compile-time schema inference for literal JSON strings), `stringify`, `read_file`/`read_json`, `write_file`/`write_json`, `\uXXXX` UTF-8, circular-reference detection.
+4. **`import random`** (Xoshiro256** deterministic PRNG + separate OS CSPRNG): `seed`, `random`/`decimal`, `randint`/`number`, `uniform`, `choice`, `shuffle`, and **`secure_int`** (`/dev/urandom`).
+5. **`import time`** (UTC + `CLOCK_MONOTONIC`): `now`, `monotonic_ms`, `sleep`, `to_ms`, `to_sec`, `year`, `month`, `day`, `formatted` (UTC), `parse_utc`.
+6. **`import text`** (UTF-8 aware): `upper`, `lower`, `trim`, `split`, `join`, `replace`, `starts_with`, `ends_with`, `contains`, `length` (bytes), **`char_len`** (Unicode codepoints), `is_valid_utf8`, `substring` (codepoint-safe), `find` (codepoint index), `count`, `repeat`.
+7. **`import http`** (POSIX + OpenSSL 3, SSRF-safe): `get`, `post`, `post_json`, `get_async`, `post_async`. See [native-http.md](native-http.md).
+8. **`import async`** (cooperative `poll()` scheduler): `sleep`, `cancel`, `state`, `is_done`, `step`, `drain`. See [native-async.md](native-async.md).
 
-## `import files` (sandboxed POSIX C11)
+## Unsupported Native Modules
 
-- Functions: `exists`, `is_file`, `is_dir`, `file_size`, `read` (`read_text`), `write` (`write_text`), `append` (`append_text`), `delete_file`, `make_dir` (`create_directory`), `list_dir` (`list_directory`).
-- Every path is lexically normalized (`.`/`..` resolved) and verified via `realpath` (for existing paths/symlinks) against `JAV_SANDBOX_ROOT` (defaults to current working directory).
-- Escaping the sandbox raises `SecurityError` (catchable in `try`/`catch`).
-- Maximum read size: 16 MB.
-
-## `import json` (pure C11 recursive-descent parser & serializer)
-
-- Functions: `parse(text)`, `stringify(val[, indent])`, `read_file` (`read_json`), `write_file` (`write_json`).
-- Supports `null`, `bool`, integers, floats, strings (full escapes + `\uXXXX` UTF-8 decoding), lists, and dictionaries.
-- Malformed JSON raises `DataError` with line/column diagnostics.
-- `stringify` detects circular lists/dicts and rejects `NaN`/`Infinity` with `DataError`.
-- In typed native code, use optional type annotations for dynamic JSON string fields (e.g., `let name as text = loaded.name`).
-
-## Not Yet Native
-
-`http`, `random`, `time`, and `concurrency` remain explicitly unsupported on the native backend (raising `JavNativeCompileError`, never falling back silently to Python).
+`concurrency` (channels/mutexes/semaphores) remains explicitly unsupported on the native backend (raises `JavNativeCompileError`, never falling back silently to Python).

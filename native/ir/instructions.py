@@ -102,8 +102,15 @@ class IROp(str, Enum):
     CLOSURE_GET_ENV = "closure.get_env"
     CALL_CLOSURE = "call.closure" # dst = call closure(closure_slot, user_args...)
 
-    # Native standard library call (`math`, `files`, `json`)
+    # Native standard library call (`math`, `files`, `json`, `random`, `time`, `text`, `http`)
     STDLIB_CALL = "stdlib.call"   # extra = NativeStdlibFn
+
+    # Cooperative async/await (`JavTask`) & native test assertions (`expect`)
+    AWAIT_TASK = "task.await"     # dst = await(task, expected_tag)
+    EXPECT_EQ = "expect.eq"
+    EXPECT_NEQ = "expect.neq"
+    EXPECT_BOOL = "expect.bool"
+    EXPECT_NONE = "expect.none"
 
     # Calls, output, errors
     CALL = "call"                 # dst = call fn_name(args...)
