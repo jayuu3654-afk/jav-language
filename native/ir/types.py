@@ -1,0 +1,60 @@
+"""Static types used inside JAV Intermediate Representation (JAV IR)."""
+
+from __future__ import annotations
+
+from enum import Enum
+
+
+class IRType(str, Enum):
+    """Explicit low-level types in JAV IR (decoupled from Python objects)."""
+
+    I64 = "i64"       # Unboxed signed 64-bit integer
+    F64 = "f64"       # Unboxed IEEE-754 double (stored as 64-bit pattern in slots)
+    BOOL = "bool"     # Unboxed boolean (0 or 1 in 64-bit slot)
+    STR = "str"       # Pointer to native JavStr object
+    LIST = "list"     # Pointer to native JavList object
+    NONE = "none"     # Constant 0 representing JAV `nothing`
+    VOID = "void"     # Statement / no-return function result
+
+    @property
+    def is_numeric(self) -> bool:
+        return self in (IRType.I64, IRType.F64)
+
+    @property
+    def is_refcounted(self) -> bool:
+        return self in (IRType.STR, IRType.LIST)
+
+    def runtime_tag(self) -> int:
+        """Numeric tag matching `JAV_TAG_*` in `native/runtime/include/jav_rt.h`."""
+        return _TAG_MAP[self]
+
+
+_TAG_MAP: dict[IRType, int] = {
+    IRType.NONE: 0,
+    IRType.BOOL: 1,
+    IRType.I64: 2,
+    IRType.F64: 3,
+    IRType.STR: 4,
+    IRType.LIST: 5,
+    IRType.VOID: 0,
+}
+
+
+def map_annotation_to_ir(annotation: str | None) -> IRType | None:
+    """Map a JAV surface type annotation to an IRType (None if unsupported natively)."""
+    if annotation is None:
+        return None
+    low = annotation.lower()
+    if low in ("number", "int"):
+        return IRType.I64
+    if low in ("decimal", "float"):
+        return IRType.F64
+    if low in ("bool", "boolean"):
+        return IRType.BOOL
+    if low in ("text", "string"):
+        return IRType.STR
+    if low == "list":
+        return IRType.LIST
+    if low in ("none", "nothing"):
+        return IRType.NONE
+    return None

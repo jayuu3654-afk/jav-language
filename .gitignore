@@ -28,3 +28,7 @@ examples/output/
 
 # Compiled bytecode artifacts
 *.jbc
+
+# Native build artifacts
+native/runtime/build/
+*.javbuild.json

@@ -1,0 +1,91 @@
+"""Builds `libjav_rt.a` and links native object files into standalone executables."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+
+from native.diagnostics import JavLinkError
+
+_NATIVE_ROOT = Path(__file__).resolve().parent.parent
+_RT_INCLUDE = _NATIVE_ROOT / "runtime" / "include"
+_RT_SRC = _NATIVE_ROOT / "runtime" / "src" / "jav_rt.c"
+_RT_BUILD_DIR = _NATIVE_ROOT / "runtime" / "build"
+_RT_LIB = _RT_BUILD_DIR / "libjav_rt.a"
+
+
+def ensure_native_runtime(*, debug: bool = False) -> Path:
+    """Compile `jav_rt.c` into cached static archive `libjav_rt.a` if needed."""
+    gcc_bin = shutil.which("gcc") or shutil.which("cc")
+    ar_bin = shutil.which("ar")
+    if not gcc_bin or not ar_bin:
+        raise JavLinkError(
+            "Native runtime toolchain missing (requires 'gcc' or 'cc', and 'ar').",
+            suggestion="Install gcc and binutils (e.g., sudo apt install gcc binutils).",
+        )
+
+    _RT_BUILD_DIR.mkdir(parents=True, exist_ok=True)
+    rt_obj = _RT_BUILD_DIR / ("jav_rt_debug.o" if debug else "jav_rt.o")
+    rt_lib = _RT_BUILD_DIR / ("libjav_rt_debug.a" if debug else "libjav_rt.a")
+
+    src_mtime = max(_RT_SRC.stat().st_mtime, (_RT_INCLUDE / "jav_rt.h").stat().st_mtime)
+    if rt_lib.is_file() and rt_lib.stat().st_mtime >= src_mtime:
+        return rt_lib
+
+    cc_cmd = [
+        gcc_bin,
+        "-c",
+        "-std=c11",
+        "-Wall",
+        "-Wextra",
+        "-O0" if debug else "-O2",
+        *(["-g"] if debug else []),
+        f"-I{_RT_INCLUDE}",
+        "-o",
+        str(rt_obj),
+        str(_RT_SRC),
+    ]
+    try:
+        proc = subprocess.run(cc_cmd, capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        raise JavLinkError("Native runtime compilation timed out.")
+    if proc.returncode != 0:
+        raise JavLinkError(f"Failed to compile native runtime:\n{proc.stderr.strip()}")
+
+    ar_cmd = [ar_bin, "rcs", str(rt_lib), str(rt_obj)]
+    try:
+        proc = subprocess.run(ar_cmd, capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        raise JavLinkError("Archiving libjav_rt.a timed out.")
+    if proc.returncode != 0:
+        raise JavLinkError(f"Failed to archive native runtime:\n{proc.stderr.strip()}")
+
+    return rt_lib
+
+
+def link_executable(obj_path: Path, output_exe: Path, *, runtime_lib: Path, debug: bool = False) -> Path:
+    """Link a compiled native `.o` object file and `libjav_rt.a` into an ELF64 binary."""
+    gcc_bin = shutil.which("gcc") or shutil.which("cc")
+    if not gcc_bin:
+        raise JavLinkError(
+            "System linker driver ('gcc' or 'cc') not found.",
+            suggestion="Install gcc (e.g., sudo apt install gcc).",
+        )
+
+    cmd = [
+        gcc_bin,
+        *(["-g"] if debug else []),
+        "-o",
+        str(output_exe),
+        str(obj_path),
+        str(runtime_lib),
+        "-lm",
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        raise JavLinkError("Native linking timed out.")
+    if proc.returncode != 0:
+        raise JavLinkError(f"Native linking failed:\n{proc.stderr.strip()}")
+    return output_exe

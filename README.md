@@ -6,16 +6,24 @@
 
 **JAV** is a simple, readable, beginner-friendly general-purpose programming language built from scratch in Python (no `eval()` or `exec()`, zero runtime dependencies).
 
-Current version: **`v0.5.0`** — features the reference **tree-walking interpreter**, **bytecode compiler & optimized VM (`JBC v2`, v1-compatible)**, **logical heap & mark-and-sweep GC**, **cooperative `async`/`await` with channels & sync primitives**, plus full developer tooling.
+Current version: **`v0.6.0`** — includes the reference **tree-walking interpreter**, **bytecode compiler & optimized VM (`JBC v2`, v1-compatible)**, **logical heap & mark-and-sweep GC**, **cooperative `async`/`await`**, and a **genuine x86-64 native compiler & runtime (`libjav_rt.a`)** producing standalone ELF64 executables (~22.7 KB, zero Python at runtime).
 
 See [CHANGELOG.md](CHANGELOG.md), [JAV_LANGUAGE_SPECIFICATION.md](JAV_LANGUAGE_SPECIFICATION.md), [JAV_LONG_TERM_ARCHITECTURE.md](JAV_LONG_TERM_ARCHITECTURE.md), and [docs/index.md](docs/index.md).
 
 ## Quick Start
 
 ```bash
-# Run with default reference interpreter or optimized Bytecode VM
+# Run with default interpreter, optimized VM, or native x86-64 executable
 python3 jav.py run examples/hello.jav
 python3 jav.py run examples/hello.jav --engine vm --optimize
+python3 jav.py run examples/hello.jav --engine native -O2
+
+# Compile a standalone ELF64 native executable (zero Python runtime required!)
+python3 jav.py targets
+python3 jav.py inspect-ir examples/hello.jav -O2
+python3 jav.py compile examples/hello.jav --target native -O2 --output hello_bin
+python3 jav.py inspect-native hello_bin
+./hello_bin
 
 # Async/await & cooperative concurrency (VM)
 python3 jav.py run examples/async_demo.jav --engine vm

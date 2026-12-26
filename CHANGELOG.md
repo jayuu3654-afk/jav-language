@@ -2,6 +2,21 @@
 
 All notable changes to the JAV programming language are documented here.
 
+## [0.6.0] - 2026-12-26
+
+### Added
+- **JAV IR (`native/ir/`)**: Target-independent typed 3-address IR (`i64`, `f64`, `bool`, `str`, `list`, `none`, `void`) with CFG basic blocks, terminators, IR verifier (`verify_ir_module`), and readable IR disassembler (`inspect-ir`).
+- **IR Optimization Pipeline (`native/ir/optimizer.py`)**: Conservative `-O0`, `-O1` (constant propagation, folding, copy propagation, constant branch folding, unreachable block elimination), and `-O2` (local CSE, dead pure def elimination) with verifier run before and after optimization.
+- **Direct x86-64 Machine-Code Backend (`native/backend/x86_64_sysv.py`)**: Emits AT&T-syntax x86-64 System V AMD64 assembly directly from JAV IR (zero C/Python transpilation of user code) and assembles real ELF64 `.o` object files via GNU `as`. Supports SSE2 `f64`, pure integer ops, SysV register args + stack spill for 7+ args, and immortal `.rodata` string literals.
+- **Native Runtime (`native/runtime/` — `libjav_rt.a`)**: Standalone C11 ABI library (zero Python deps) with refcounted `JavStr` and `JavList`, runtime init/shutdown, floor modulo, integer pow, formatting (`%.17g` matching Python doubles), I/O, and formatted JAV panics.
+- **Native Linker & Build Metadata (`native/linker/`, `native/executable.py`)**: Safe subprocess-array build of cached `libjav_rt.a` + static linking into standalone 22.7 KB ELF64 executables with `.javbuild.json` sidecar metadata.
+- **CLI Commands**: `compile --target native [-O0|-O1|-O2] [--debug] [--output <exe>]`, `run --engine native`, `inspect-ir`, `inspect-native`, `targets`.
+- **Verification & Benchmarks**: `tests/test_native_compiler.py` (3-way interpreter/VM/native differential tests, unsupported-feature errors, IR verifier, and mandatory standalone ELF64 independence test with `file` + `ldd`) and `benchmarks/benchmark_native.py`.
+- **Docs**: `docs/native-compiler.md`, `docs/native-runtime.md`, `docs/native-abi.md`, `docs/native-optimization.md`, `docs/native-limitations.md`.
+
+### Changed
+- Bumped version to `0.6.0`.
+
 ## [0.5.0] - 2026-12-26
 
 ### Added

@@ -17,6 +17,15 @@ from compiler.lexer import Lexer
 from compiler.parser import Parser
 from compiler.runtime import format_value
 from formatter import format_file, format_path
+from native import (
+    SUPPORTED_TARGETS,
+    compile_source_to_ir,
+    compile_to_native,
+    detect_host_target,
+    inspect_native_executable,
+    probe_toolchain,
+)
+from native.ir import format_ir
 from packages import PackageManager
 from testing import run_tests
 from vm import VirtualMachine
@@ -30,9 +39,17 @@ Usage:
   python jav.py                              Start the interactive REPL
   python jav.py run <file.jav>               Run a JAV program (interpreter default)
   python jav.py run <file.jav> --engine vm   Run using the JAV Bytecode VM
+  python jav.py run <file.jav> --engine native
+                                             Compile natively and run executable
   python jav.py run <file.jbc>               Verify and execute compiled bytecode
   python jav.py compile <file.jav> [--output <out.jbc>] [--optimize]
                                              Compile JAV source to .jbc bytecode
+  python jav.py compile <file.jav> --target native [-O0|-O1|-O2] [--debug] [--output <exe>]
+                                             Compile JAV source to a standalone native executable
+  python jav.py inspect-ir <file.jav> [-O0|-O1|-O2]
+                                             Print verified JAV IR
+  python jav.py inspect-native <exe>         Inspect native binary & build metadata
+  python jav.py targets                      Show supported native targets & toolchain
   python jav.py disassemble <file.jbc|.jav>  Disassemble bytecode instructions
   python jav.py verify <file.jbc>            Verify a .jbc bytecode file
   python jav.py memory [--stats|--objects|--gc|--limits]
@@ -55,7 +72,9 @@ Usage:
 
 Options:
   --debug                                    Show full Python traceback on errors
-  --engine <interpreter|vm>                  Select execution engine for `run`
+  --engine <interpreter|vm|native>           Select execution engine for `run`
+  --target <bytecode|native>                 Select compilation target for `compile`
+  -O0 | -O1 | -O2                            Native optimization level (default: -O1)
   --optimize                                 Enable constant folding & peephole optimizer
   --sandbox <dir>                            Restrict file I/O to a specific folder
   --registry <dir>                           Local registry folder for package commands
@@ -120,6 +139,7 @@ def run_file(
     sandbox_dir: str | None = None,
     engine: str = "interpreter",
     optimize: bool = False,
+    opt_level: int = 1,
 ) -> int:
     """Execute a `.jav` source file (interpreter or VM) or `.jbc` bytecode file."""
     try:
@@ -151,12 +171,22 @@ def run_file(
             vm.execute(code)
             return 0
 
-        if engine not in ("interpreter", "vm"):
+        if engine not in ("interpreter", "vm", "native"):
             raise JavError(
                 f"Unknown execution engine: '{engine}'.",
                 filename="<cli>",
-                suggestion="Choose '--engine interpreter' or '--engine vm'.",
+                suggestion="Choose '--engine interpreter', '--engine vm', or '--engine native'.",
             )
+
+        if engine == "native":
+            import subprocess as _sp
+            import tempfile as _tf
+
+            with _tf.TemporaryDirectory(prefix="jav_run_native_") as tmp:
+                exe_path = Path(tmp) / path.stem
+                res = compile_to_native(path, output_path=exe_path, opt_level=opt_level, debug=debug)
+                proc = _sp.run([str(res.executable_path)])
+                return proc.returncode
 
         _, source = _read_source_file(file_path)
         if engine == "vm":
@@ -181,12 +211,20 @@ def run_file(
         return 1
 
 
-def cmd_compile(args: list[str], *, debug: bool = False, optimize: bool = False) -> int:
-    """Handle `jav compile <file.jav> [--output <out.jbc>] [--optimize]`."""
+def cmd_compile(
+    args: list[str],
+    *,
+    debug: bool = False,
+    optimize: bool = False,
+    opt_level: int = 1,
+) -> int:
+    """Handle `jav compile <file.jav> [--target bytecode|native] [--output <out>] [-O0|-O1|-O2]`."""
     try:
-        output_arg, rest = _extract_flag_value(args, "--output")
+        target_arg, rest = _extract_flag_value(args, "--target")
+        output_arg, rest = _extract_flag_value(rest, "--output")
         if output_arg is None:
             output_arg, rest = _extract_flag_value(rest, "-o")
+        target = (target_arg or "bytecode").lower()
         if not rest:
             print(
                 "Error: Missing source file path for 'compile'.\n\nSuggestion: Run like: python jav.py compile examples/hello.jav",
@@ -194,6 +232,32 @@ def cmd_compile(args: list[str], *, debug: bool = False, optimize: bool = False)
             )
             return 1
         src_path, _ = _read_source_file(rest[0])
+
+        if target == "native":
+            out_path = Path(output_arg) if output_arg else None
+            build = compile_to_native(
+                src_path,
+                output_path=out_path,
+                opt_level=opt_level,
+                debug=debug,
+            )
+            print(
+                f"Compiled native executable: {build.executable_path}\n"
+                f"  target:    {build.target_triple}\n"
+                f"  mode:      {'debug' if build.debug else 'release'} (-O{build.opt_level})\n"
+                f"  size:      {build.size_bytes} bytes\n"
+                f"  time:      {build.compile_time_ms:.2f} ms\n"
+                f"  metadata:  {build.metadata_path}"
+            )
+            return 0
+
+        if target != "bytecode":
+            raise JavError(
+                f"Unknown compile target: '{target}'.",
+                filename="<cli>",
+                suggestion="Use '--target bytecode' or '--target native'.",
+            )
+
         out_path = Path(output_arg) if output_arg else src_path.with_suffix(".jbc")
         code = compile_file(src_path, optimize=optimize)
         dump_jbc(code, out_path)
@@ -203,6 +267,49 @@ def cmd_compile(args: list[str], *, debug: bool = False, optimize: bool = False)
     except JavError as err:
         _print_error(err, debug=debug)
         return 1
+
+
+def cmd_inspect_ir(args: list[str], *, opt_level: int = 1, debug: bool = False) -> int:
+    """Handle `jav inspect-ir <file.jav> [-O0|-O1|-O2]`."""
+    if not args:
+        print("Error: Missing source file path for 'inspect-ir'.", file=sys.stderr)
+        return 1
+    try:
+        src_path, source = _read_source_file(args[0])
+        ir_mod = compile_source_to_ir(source, filename=str(src_path), module_name=src_path.stem, opt_level=opt_level)
+        print(format_ir(ir_mod))
+        return 0
+    except JavError as err:
+        _print_error(err, debug=debug)
+        return 1
+
+
+def cmd_inspect_native(args: list[str], *, debug: bool = False) -> int:
+    """Handle `jav inspect-native <executable>`."""
+    if not args:
+        print("Error: Missing executable path for 'inspect-native'.", file=sys.stderr)
+        return 1
+    try:
+        print(inspect_native_executable(Path(args[0])))
+        return 0
+    except JavError as err:
+        _print_error(err, debug=debug)
+        return 1
+
+
+def cmd_targets() -> int:
+    """Handle `jav targets`."""
+    host = detect_host_target()
+    tools = probe_toolchain()
+    print(f"Host target: {host.triple} ({'supported' if host.is_supported else 'unsupported'}, {host.object_format})")
+    print("\nSupported native targets:")
+    for t in SUPPORTED_TARGETS:
+        print(f"  {t.triple:<24} ({t.object_format})")
+    print("\nDetected native toolchain:")
+    for name in ("as", "gcc", "cc", "ar", "ld", "file", "ldd", "readelf", "objdump", "clang", "llc"):
+        status = tools[name] or "not found"
+        print(f"  {name:<10} {status}")
+    return 0
 
 
 def cmd_memory(args: list[str]) -> int:
@@ -535,6 +642,11 @@ def main(argv: list[str] | None = None) -> int:
     if "--optimize" in args:
         optimize = True
         args.remove("--optimize")
+    opt_level = 1
+    for lvl_flag, lvl_val in (("-O0", 0), ("-O1", 1), ("-O2", 2)):
+        if lvl_flag in args:
+            opt_level = lvl_val
+            args.remove(lvl_flag)
 
     try:
         sandbox_dir, args = _extract_flag_value(args, "--sandbox")
@@ -571,10 +683,19 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 1
-        return run_file(rest[0], debug=debug, sandbox_dir=sandbox_dir, engine=engine, optimize=optimize)
+        return run_file(rest[0], debug=debug, sandbox_dir=sandbox_dir, engine=engine, optimize=optimize, opt_level=opt_level)
 
     if command == "compile":
-        return cmd_compile(rest, debug=debug, optimize=optimize)
+        return cmd_compile(rest, debug=debug, optimize=optimize, opt_level=opt_level)
+
+    if command == "inspect-ir":
+        return cmd_inspect_ir(rest, opt_level=opt_level, debug=debug)
+
+    if command == "inspect-native":
+        return cmd_inspect_native(rest, debug=debug)
+
+    if command == "targets":
+        return cmd_targets()
 
     if command == "memory":
         return cmd_memory(rest)

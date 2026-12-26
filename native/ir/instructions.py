@@ -1,0 +1,104 @@
+"""Three-address instruction set for JAV IR."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any
+
+from native.ir.types import IRType
+
+
+class IROp(str, Enum):
+    """Low-level, target-independent JAV IR opcodes."""
+
+    # Data movement & constants
+    CONST = "const"           # dst = const(ir_type, value)
+    COPY = "copy"             # dst = src
+    CAST_I64_TO_F64 = "i2f"   # dst(f64) = (double)src(i64)
+    CAST_F64_TO_I64 = "f2i"   # dst(i64) = (int64_t)src(f64)
+    TO_BOOL = "to_bool"       # dst(bool) = truthy(src, src_type)
+
+    # Integer arithmetic
+    ADD_I64 = "add.i64"
+    SUB_I64 = "sub.i64"
+    MUL_I64 = "mul.i64"
+    DIV_I64 = "div.i64"       # yields f64 (matching JAV `/` semantics!)
+    MOD_I64 = "mod.i64"
+    POW_I64 = "pow.i64"
+    NEG_I64 = "neg.i64"
+
+    # Floating-point arithmetic
+    ADD_F64 = "add.f64"
+    SUB_F64 = "sub.f64"
+    MUL_F64 = "mul.f64"
+    DIV_F64 = "div.f64"
+    MOD_F64 = "mod.f64"
+    POW_F64 = "pow.f64"
+    NEG_F64 = "neg.f64"
+
+    # Boolean / string / runtime helpers
+    NOT = "not"
+    STR_CONCAT = "str.concat"     # dst(str) = concat(a, a_type, b, b_type)
+    STR_REPEAT = "str.repeat"     # dst(str) = repeat(str, count)
+    STR_LEN = "str.len"           # dst(i64) = len(str)
+    STR_GET = "str.get"           # dst(str) = str[idx]
+    STR_EQ = "str.eq"             # dst(bool) = (a == b)
+    STR_CMP = "str.cmp"           # dst(i64) = strcmp(a, b)
+    STR_CONTAINS = "str.contains" # dst(bool) = contains(haystack, needle)
+    STR_UPPER = "str.upper"
+    STR_LOWER = "str.lower"
+    STR_TRIM = "str.trim"
+    TO_TEXT = "to_text"           # dst(str) = format(src, src_type)
+    TYPE_OF = "type_of"           # dst(str) = type_name(src_type)
+    ABS_I64 = "abs.i64"
+    ABS_F64 = "abs.f64"
+    ASK = "ask"                   # dst(str) = read_line(prompt_str)
+
+    # Comparisons (produce IRType.BOOL)
+    CMP_I64 = "cmp.i64"           # operand = ("=="|"!="|"<"|"<="|">"|">=")
+    CMP_F64 = "cmp.f64"
+    CMP_BOOL = "cmp.bool"         # == or !=
+
+    # Lists (native refcounted dynamic array)
+    LIST_NEW = "list.new"         # dst(list) = new_list(cap)
+    LIST_APPEND = "list.append"   # append(list, val, val_type)
+    LIST_POP = "list.pop"         # dst(val_type) = pop(list, expected_tag)
+    LIST_LEN = "list.len"         # dst(i64) = len(list)
+    LIST_GET = "list.get"         # dst(val_type) = get(list, idx, expected_tag)
+    LIST_SET = "list.set"         # set(list, idx, val, val_type)
+    LIST_CONTAINS = "list.contains"
+
+    # Reference counting (explicit ownership management for STR/LIST)
+    RETAIN = "retain"
+    RELEASE = "release"
+
+    # Calls, output, errors
+    CALL = "call"                 # dst = call fn_name(args...)
+    SHOW_ITEM = "show.item"       # write value to stdout buffer without newline
+    SHOW_SEP = "show.sep"         # write single space
+    SHOW_NL = "show.nl"           # write newline and flush
+    CHECK_REPEAT = "check.repeat" # panic if count < 0
+    PANIC = "panic"               # fail(msg_str, filename, line)
+
+    # Basic block terminators
+    JUMP = "jmp"                  # -> target_block
+    BRANCH = "br"                 # if cond -> then_block else else_block
+    RET = "ret"                   # return [slot]
+
+
+TERMINATOR_OPS: frozenset[IROp] = frozenset({IROp.JUMP, IROp.BRANCH, IROp.RET, IROp.PANIC})
+
+
+@dataclass(frozen=True)
+class IRInstr:
+    """Single verified IR instruction carrying exact source metadata."""
+
+    op: IROp
+    dst: int | None = None          # destination virtual slot index
+    args: tuple[int, ...] = ()      # source virtual slot indices
+    arg_types: tuple[IRType, ...] = ()
+    extra: Any = None               # constant value, cmp op, target label(s), fn name
+    ir_type: IRType = IRType.VOID
+    line: int = 1
+    column: int = 1
