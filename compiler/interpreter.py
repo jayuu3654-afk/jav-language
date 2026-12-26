@@ -59,6 +59,7 @@ from compiler.runtime import (
     is_number,
     is_truthy,
     jav_type_name,
+    validate_dict_key,
     values_equal,
 )
 from standard_library import create_builtins, get_stdlib_module
@@ -75,10 +76,12 @@ class Interpreter:
         output_fn: Callable[[str], None] = print,
         input_fn: Callable[[str], str] = input,
         search_paths: list[Path] | None = None,
+        sandbox_root: Path | None = None,
     ) -> None:
         self.output_fn = output_fn
         self.input_fn = input_fn
         self.search_paths = list(search_paths or [])
+        self.sandbox_root = (sandbox_root or Path.cwd()).resolve()
         self.global_env = Environment()
         self.current_env = self.global_env
         self.current_filename = "<stdin>"
@@ -318,6 +321,7 @@ class Interpreter:
                 container[index] = value
                 return
             if isinstance(container, dict):
+                validate_dict_key(index)
                 container[index] = value
                 return
             raise JavTypeError(
@@ -344,7 +348,7 @@ class Interpreter:
 
         # 1. Check built-in standard library modules first (when not a quoted file path)
         if not stmt.is_path:
-            stdlib_mod = get_stdlib_module(target)
+            stdlib_mod = get_stdlib_module(target, sandbox_root=self.sandbox_root)
             if stdlib_mod is not None:
                 bind_name = stmt.alias or target
                 self.current_env.define(bind_name, stdlib_mod)
@@ -400,12 +404,19 @@ class Interpreter:
             filename=self.current_filename,
             line=stmt.line,
             column=stmt.column,
-            suggestion="Check the module name or file path. Built-in modules: math, text, random, time.",
+            suggestion="Check the module name or file path. Built-in modules: math, text, random, time, files, json, http.",
         )
 
     def _load_jav_module(self, file_path: Path, display_name: str) -> JavModule:
         resolved = str(file_path.resolve())
-        source = file_path.read_text(encoding="utf-8")
+        try:
+            source = file_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as err:
+            raise JavImportError(
+                f"Cannot read module '{display_name}': {err}",
+                filename=self.current_filename,
+                suggestion="Make sure the module file is readable and saved as UTF-8 text.",
+            )
         source_lines = source.splitlines()
 
         tokens = Lexer(source, filename=str(file_path)).tokenize()
@@ -464,11 +475,7 @@ class Interpreter:
                 result: dict[Any, Any] = {}
                 for entry in expr.entries:
                     key = self._eval_expr(entry.key)
-                    if not isinstance(key, (str, int, float, bool)) and key is not None:
-                        raise JavTypeError(
-                            f"Dictionary key cannot be a {jav_type_name(key)}.",
-                            suggestion="Use text or numbers as dictionary keys.",
-                        )
+                    validate_dict_key(key)
                     result[key] = self._eval_expr(entry.value)
                 return result
 
@@ -589,7 +596,18 @@ class Interpreter:
 
         if op == "**":
             if is_number(left) and is_number(right):
-                return left ** right
+                try:
+                    return left ** right
+                except ZeroDivisionError:
+                    raise JavZeroDivisionError(
+                        "Cannot raise zero to a negative power.",
+                        suggestion="Use a non-negative exponent when the base is 0.",
+                    )
+                except OverflowError:
+                    raise JavRuntimeError(
+                        "Number is too large to calculate.",
+                        suggestion="Use smaller numbers in the exponent operation.",
+                    )
             raise JavTypeError(
                 f"Cannot raise {jav_type_name(left)} to the power of {jav_type_name(right)}.",
                 suggestion="Use '**' only with numbers and decimals.",
@@ -639,6 +657,7 @@ class Interpreter:
         if isinstance(container, list):
             return any(values_equal(el, item) for el in container)
         if isinstance(container, dict):
+            validate_dict_key(item)
             return item in container
         raise JavTypeError(
             f"Cannot check membership inside {jav_type_name(container)}.",
@@ -663,6 +682,7 @@ class Interpreter:
             return container[index]
 
         if isinstance(container, dict):
+            validate_dict_key(index)
             if index not in container:
                 raise JavIndexError(
                     f"Key not found in dictionary: {format_value(index)}",

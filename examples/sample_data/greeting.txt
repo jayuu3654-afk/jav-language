@@ -1,0 +1,2 @@
+Hello from sample data!
+JAV v0.2.0 supports safe file reading and writing.

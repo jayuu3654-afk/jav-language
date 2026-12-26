@@ -5,10 +5,14 @@ from __future__ import annotations
 import datetime
 import math
 import random
+from pathlib import Path
 from typing import Any
 
-from compiler.errors import JavRuntimeError, JavTypeError
+from compiler.errors import JavRuntimeError, JavTypeError, JavZeroDivisionError
 from compiler.runtime import JavModule, JavNativeFunction, is_number, jav_type_name
+from standard_library.files_mod import build_files_module
+from standard_library.http_mod import build_http_module
+from standard_library.json_mod import build_json_module
 from standard_library.builtins import (
     _builtin_abs_val,
     _builtin_ceil_num,
@@ -41,7 +45,18 @@ def _math_sqrt(value: Any) -> float:
 def _math_pow(base: Any, exp: Any) -> int | float:
     if not is_number(base) or not is_number(exp):
         raise JavTypeError("math.pow expects two numbers.")
-    return base ** exp
+    try:
+        return base ** exp
+    except ZeroDivisionError:
+        raise JavZeroDivisionError(
+            "Cannot raise zero to a negative power.",
+            suggestion="Use a non-negative exponent when the base is 0.",
+        )
+    except OverflowError:
+        raise JavRuntimeError(
+            "Number is too large to calculate.",
+            suggestion="Use smaller numbers in math.pow.",
+        )
 
 
 def _math_trig(name: str, fn: Any) -> JavNativeFunction:
@@ -194,11 +209,18 @@ STDLIB_FACTORIES: dict[str, Any] = {
     "text": _build_text_module,
     "random": _build_random_module,
     "time": _build_time_module,
+    "files": build_files_module,
+    "json": build_json_module,
+    "http": build_http_module,
 }
 
 
-def get_stdlib_module(name: str) -> JavModule | None:
+def get_stdlib_module(name: str, *, sandbox_root: Path | None = None) -> JavModule | None:
     """Return a built-in standard library module by name, or None if unknown."""
+    if name == "files":
+        return build_files_module((sandbox_root or Path.cwd()).resolve())
+    if name == "json":
+        return build_json_module((sandbox_root or Path.cwd()).resolve())
     factory = STDLIB_FACTORIES.get(name)
     if factory is None:
         return None

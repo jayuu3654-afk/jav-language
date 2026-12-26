@@ -7,7 +7,7 @@ from difflib import get_close_matches
 from typing import Any, Callable
 
 from compiler.ast_nodes import Statement
-from compiler.errors import JavNameError
+from compiler.errors import JavNameError, JavTypeError
 
 
 class ReturnSignal(Exception):
@@ -169,8 +169,18 @@ def jav_type_name(value: Any) -> str:
     return "unknown"
 
 
-def format_value(value: Any, *, nested: bool = False) -> str:
-    """Format a JAV runtime value as human-readable text."""
+def validate_dict_key(key: Any) -> None:
+    """Ensure a runtime value is valid and hashable as a JAV dictionary key."""
+    if key is None or isinstance(key, (str, int, float, bool)):
+        return
+    raise JavTypeError(
+        f"Dictionary key cannot be a {jav_type_name(key)}.",
+        suggestion="Use text, numbers, booleans, or nothing as dictionary keys.",
+    )
+
+
+def format_value(value: Any, *, nested: bool = False, _seen: set[int] | None = None) -> str:
+    """Format a JAV runtime value as human-readable text safely (handles cycles)."""
     if value is None:
         return "nothing"
     if value is True:
@@ -182,14 +192,30 @@ def format_value(value: Any, *, nested: bool = False) -> str:
     if is_number(value):
         return str(value)
     if isinstance(value, list):
-        inner = ", ".join(format_value(item, nested=True) for item in value)
-        return f"[{inner}]"
+        seen = set() if _seen is None else _seen
+        obj_id = id(value)
+        if obj_id in seen:
+            return "[...]"
+        seen.add(obj_id)
+        try:
+            inner = ", ".join(format_value(item, nested=True, _seen=seen) for item in value)
+            return f"[{inner}]"
+        finally:
+            seen.discard(obj_id)
     if isinstance(value, dict):
-        items = ", ".join(
-            f"{format_value(k, nested=True)}: {format_value(v, nested=True)}"
-            for k, v in value.items()
-        )
-        return "{" + items + "}"
+        seen = set() if _seen is None else _seen
+        obj_id = id(value)
+        if obj_id in seen:
+            return "{...}"
+        seen.add(obj_id)
+        try:
+            items = ", ".join(
+                f"{format_value(k, nested=True, _seen=seen)}: {format_value(v, nested=True, _seen=seen)}"
+                for k, v in value.items()
+            )
+            return "{" + items + "}"
+        finally:
+            seen.discard(obj_id)
     if isinstance(value, JavFunction):
         return f"<function {value.name}>"
     if isinstance(value, JavNativeFunction):

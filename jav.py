@@ -31,6 +31,7 @@ Usage:
 
 Options:
   --debug                           Show full Python traceback on errors
+  --sandbox <dir>                   Restrict file I/O to a specific folder
 """
 
 _BLOCK_OPENERS = {"if", "repeat", "while", "for", "function", "try"}
@@ -50,7 +51,14 @@ def _read_source_file(file_path: str) -> tuple[Path, str]:
             filename=file_path,
             suggestion="Provide a path to a .jav source file.",
         )
-    return path, path.read_text(encoding="utf-8")
+    try:
+        return path, path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as err:
+        raise JavError(
+            f"Could not read file '{file_path}': {err}",
+            filename=file_path,
+            suggestion="Check file permissions and make sure the file is saved as UTF-8 text.",
+        )
 
 
 def _print_error(err: Exception, *, debug: bool) -> None:
@@ -63,11 +71,20 @@ def _print_error(err: Exception, *, debug: bool) -> None:
         traceback.print_exc(file=sys.stderr)
 
 
-def run_file(file_path: str, *, debug: bool = False) -> int:
+def run_file(file_path: str, *, debug: bool = False, sandbox_dir: str | None = None) -> int:
     """Execute a JAV source file and return a process exit code."""
     try:
         path, source = _read_source_file(file_path)
-        interpreter = Interpreter(search_paths=[path.resolve().parent])
+        resolved_script = path.resolve()
+        if sandbox_dir is not None:
+            sandbox_root = Path(sandbox_dir).resolve()
+        else:
+            cwd = Path.cwd().resolve()
+            sandbox_root = cwd if resolved_script.is_relative_to(cwd) else resolved_script.parent
+        interpreter = Interpreter(
+            search_paths=[resolved_script.parent],
+            sandbox_root=sandbox_root,
+        )
         interpreter.run_source(source, filename=str(path))
         return 0
     except JavError as err:
@@ -230,7 +247,14 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 1
-        return run_file(args[1], debug=debug)
+        sandbox_dir: str | None = None
+        if "--sandbox" in args:
+            idx = args.index("--sandbox")
+            if idx + 1 >= len(args):
+                print("Error: Missing directory path after '--sandbox'.", file=sys.stderr)
+                return 1
+            sandbox_dir = args[idx + 1]
+        return run_file(args[1], debug=debug, sandbox_dir=sandbox_dir)
 
     if command == "check":
         if len(args) < 2:

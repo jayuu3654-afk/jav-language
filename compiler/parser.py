@@ -570,27 +570,27 @@ class Parser:
             word = self._peek_word()
             if word == "above":
                 self._advance()
-                if self._match(TokenType.OR) and self._match_word("equal") and self._match(TokenType.TO):
+                if self._match_or_equal_to():
                     return ("<" if negated else ">="), tok
                 return ("<=" if negated else ">"), tok
 
             if word == "below":
                 self._advance()
-                if self._match(TokenType.OR) and self._match_word("equal") and self._match(TokenType.TO):
+                if self._match_or_equal_to():
                     return (">" if negated else "<="), tok
                 return (">=" if negated else "<"), tok
 
             if word == "greater":
                 self._advance()
                 self._match_word("than")
-                if self._match(TokenType.OR) and self._match_word("equal") and self._match(TokenType.TO):
+                if self._match_or_equal_to():
                     return ("<" if negated else ">="), tok
                 return ("<=" if negated else ">"), tok
 
             if word == "less":
                 self._advance()
                 self._match_word("than")
-                if self._match(TokenType.OR) and self._match_word("equal") and self._match(TokenType.TO):
+                if self._match_or_equal_to():
                     return (">" if negated else "<="), tok
                 return (">=" if negated else "<"), tok
 
@@ -803,6 +803,9 @@ class Parser:
         elif key_tok.type in (TokenType.STRING, TokenType.NUMBER):
             self._advance()
             key_expr = LiteralExpr(value=key_tok.value, line=key_tok.line, column=key_tok.column)
+        elif key_tok.type not in (TokenType.EOF, TokenType.NEWLINE) and key_tok.lexeme.isidentifier():
+            self._advance()
+            key_expr = LiteralExpr(value=key_tok.lexeme, line=key_tok.line, column=key_tok.column)
         else:
             self._raise(
                 key_tok,
@@ -840,6 +843,19 @@ class Parser:
 
     def _match_word(self, word: str) -> bool:
         if self._peek_word() == word:
+            self._advance()
+            return True
+        return False
+
+    def _match_or_equal_to(self) -> bool:
+        """Consume 'or equal to' only when the full phrase is present (never steal 'or <expr>')."""
+        if (
+            self._peek(0).type == TokenType.OR
+            and self._peek_word(1) == "equal"
+            and self._peek(2).type == TokenType.TO
+        ):
+            self._advance()
+            self._advance()
             self._advance()
             return True
         return False

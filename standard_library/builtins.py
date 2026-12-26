@@ -12,6 +12,7 @@ from compiler.runtime import (
     is_number,
     is_truthy,
     jav_type_name,
+    validate_dict_key,
 )
 
 
@@ -162,6 +163,7 @@ def _builtin_has_key(mapping: Any, key: Any) -> bool:
             f"has_key expects a dictionary as the first argument, got {jav_type_name(mapping)}.",
             suggestion='Example: has_key with person, "name"',
         )
+    validate_dict_key(key)
     return key in mapping
 
 
@@ -223,6 +225,15 @@ def _builtin_sum_of(items: Any) -> int | float:
     return total
 
 
+def _validate_comparable_items(items: list[Any], fn_name: str) -> None:
+    if all(is_number(x) for x in items) or all(isinstance(x, str) for x in items):
+        return
+    raise JavTypeError(
+        f"{fn_name} expects all values to be numbers or all values to be text.",
+        suggestion="Avoid mixing booleans, text, and numbers in the same comparison.",
+    )
+
+
 def _builtin_min_of(*args: Any) -> Any:
     items = args[0] if len(args) == 1 and isinstance(args[0], list) else list(args)
     if not items:
@@ -230,13 +241,8 @@ def _builtin_min_of(*args: Any) -> Any:
             "min_of requires at least one value.",
             suggestion="Pass a non-empty list or multiple values.",
         )
-    try:
-        return min(items)
-    except TypeError:
-        raise JavTypeError(
-            "Cannot compare these values to find the minimum.",
-            suggestion="Make sure all values are the same comparable type (e.g. all numbers).",
-        )
+    _validate_comparable_items(items, "min_of")
+    return min(items)
 
 
 def _builtin_max_of(*args: Any) -> Any:
@@ -246,13 +252,8 @@ def _builtin_max_of(*args: Any) -> Any:
             "max_of requires at least one value.",
             suggestion="Pass a non-empty list or multiple values.",
         )
-    try:
-        return max(items)
-    except TypeError:
-        raise JavTypeError(
-            "Cannot compare these values to find the maximum.",
-            suggestion="Make sure all values are the same comparable type (e.g. all numbers).",
-        )
+    _validate_comparable_items(items, "max_of")
+    return max(items)
 
 
 def _builtin_sort_list(items: Any) -> list[Any]:

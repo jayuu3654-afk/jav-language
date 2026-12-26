@@ -132,3 +132,27 @@ class JavImportError(JavRuntimeError):
     """Raised when a module cannot be found, parsed, or causes a circular import."""
 
     error_type = "ImportError"
+
+
+class JavSecurityError(JavRuntimeError):
+    """Raised when a program attempts an unsafe operation (e.g. path traversal or disallowed URL scheme)."""
+
+    error_type = "SecurityError"
+
+
+class JavFileError(JavRuntimeError):
+    """Raised when a file or directory operation fails."""
+
+    error_type = "FileError"
+
+
+class JavDataError(JavRuntimeError):
+    """Raised when parsing or serializing structured data such as JSON fails."""
+
+    error_type = "DataError"
+
+
+class JavNetworkError(JavRuntimeError):
+    """Raised when an HTTP or network operation fails or times out."""
+
+    error_type = "NetworkError"
