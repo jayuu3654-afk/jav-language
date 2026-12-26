@@ -20,6 +20,7 @@ class TokenType(Enum):
 
     # Core keywords
     SET = auto()
+    LET = auto()
     TO = auto()
     SHOW = auto()
     IF = auto()
@@ -64,7 +65,8 @@ class TokenType(Enum):
     GT = auto()
     LTE = auto()
     GTE = auto()
-    ASSIGN_SIGN = auto()  # Single '=' kept solely to give helpful syntax hints
+    ASSIGN_SIGN = auto()  # Used for `let x = val` and helpful hints on `set x = val`
+    ARROW = auto()        # `->` for function return type annotations
 
     # Punctuation
     LPAREN = auto()
@@ -84,6 +86,7 @@ class TokenType(Enum):
 
 KEYWORDS: dict[str, TokenType] = {
     "set": TokenType.SET,
+    "let": TokenType.LET,
     "to": TokenType.TO,
     "show": TokenType.SHOW,
     "if": TokenType.IF,

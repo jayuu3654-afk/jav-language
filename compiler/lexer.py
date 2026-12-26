@@ -221,6 +221,11 @@ class Lexer:
         nxt = self._peek(1)
 
         # Two-character operators
+        if ch == "-" and nxt == ">":
+            self._advance()
+            self._advance()
+            self.tokens.append(Token(TokenType.ARROW, "->", "->", line, col))
+            return True
         if ch == "*" and nxt == "*":
             self._advance()
             self._advance()

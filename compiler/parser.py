@@ -8,6 +8,7 @@ from compiler.ast_nodes import (
     DictEntry,
     DictExpr,
     ElseIfBranch,
+    ExpectStmt,
     Expr,
     ExprStmt,
     FailStmt,
@@ -28,6 +29,7 @@ from compiler.ast_nodes import (
     SkipStmt,
     Statement,
     StopStmt,
+    TestStmt,
     TryStmt,
     UnaryExpr,
     WhileStmt,
@@ -90,8 +92,12 @@ class Parser:
 
         if tok.type == TokenType.SHOW:
             stmt: Statement = self._parse_show()
-        elif tok.type == TokenType.SET:
+        elif tok.type in (TokenType.SET, TokenType.LET):
             stmt = self._parse_set()
+        elif tok.type == TokenType.IDENTIFIER and tok.value == "test" and self._peek(1).type == TokenType.STRING:
+            return self._parse_test()
+        elif tok.type == TokenType.IDENTIFIER and tok.value == "expect" and self._looks_like_expect():
+            stmt = self._parse_expect()
         elif tok.type == TokenType.IF:
             return self._parse_if()
         elif tok.type == TokenType.REPEAT:
@@ -138,12 +144,13 @@ class Parser:
         return ShowStmt(expressions=expressions, line=tok.line, column=tok.column)
 
     def _parse_set(self) -> SetStmt:
-        tok = self._advance()  # Consume 'set'
+        tok = self._advance()  # Consume 'set' or 'let'
+        keyword = tok.lexeme
         if not self._check(TokenType.IDENTIFIER):
             self._raise(
                 self._peek(),
-                "Expected a variable name after 'set'.",
-                suggestion='Example: set name to "Javed"',
+                f"Expected a variable name after '{keyword}'.",
+                suggestion=f'Example: {"let name as text = \"Javed\"" if keyword == "let" else "set name to \"Javed\""}',
             )
 
         target: Identifier | IndexExpr | MemberExpr = Identifier(
@@ -171,28 +178,56 @@ class Parser:
             else:
                 break
 
-        if self._check(TokenType.ASSIGN_SIGN):
-            self._raise(
-                self._peek(),
-                "Use 'to' instead of '=' in a 'set' statement.",
-                suggestion='Example: set age to 16',
+        type_annotation: str | None = None
+        if self._match(TokenType.AS):
+            if not isinstance(target, Identifier):
+                self._raise(
+                    self._previous(),
+                    "Type annotations can only be placed on variable names.",
+                    suggestion="Example: let age as number = 16",
+                )
+            type_tok = self._expect_type_name(
+                "Expected a type name after 'as'.",
+                "Supported types: text, number, decimal, bool, list, dict, none, any.",
             )
+            type_annotation = type_tok.lexeme
 
-        self._expect(
-            TokenType.TO,
-            "Expected 'to' in 'set' statement.",
-            'Write variable assignments as: set name to "value"',
-        )
+        if keyword == "set":
+            if self._check(TokenType.ASSIGN_SIGN):
+                self._raise(
+                    self._peek(),
+                    "Use 'to' instead of '=' in a 'set' statement.",
+                    suggestion="Example: set age to 16  (or use: let age = 16)",
+                )
+            self._expect(
+                TokenType.TO,
+                "Expected 'to' in 'set' statement.",
+                'Write variable assignments as: set name to "value"',
+            )
+        else:
+            if not self._match(TokenType.ASSIGN_SIGN, TokenType.TO):
+                self._raise(
+                    self._peek(),
+                    "Expected '=' in 'let' statement.",
+                    suggestion='Example: let name as text = "Javed"',
+                )
 
         if self._check(TokenType.NEWLINE, TokenType.EOF):
             self._raise(
                 self._peek(),
-                "Expected a value after 'to'.",
-                suggestion="Provide an expression to assign, for example: set age to 16",
+                "Expected a value in assignment.",
+                suggestion="Provide an expression to assign, for example: let age = 16",
             )
 
         value = self._parse_expr()
-        return SetStmt(target=target, value=value, line=tok.line, column=tok.column)
+        return SetStmt(
+            target=target,
+            value=value,
+            type_annotation=type_annotation,
+            keyword=keyword,
+            line=tok.line,
+            column=tok.column,
+        )
 
     def _parse_if(self) -> IfStmt:
         tok = self._advance()  # Consume 'if'
@@ -341,44 +376,32 @@ class Parser:
         )
 
         params: list[str] = []
+        param_types: dict[str, str] = {}
+        use_parens = False
+
         if self._match(TokenType.WITH):
-            params.append(
-                self._expect(
-                    TokenType.IDENTIFIER,
-                    "Expected a parameter name after 'with'.",
-                    "Example: function add with a, b",
-                ).value
-            )
+            self._parse_typed_param(params, param_types)
             while self._match(TokenType.COMMA):
-                params.append(
-                    self._expect(
-                        TokenType.IDENTIFIER,
-                        "Expected a parameter name after ','.",
-                        "Separate parameter names with commas, e.g.: with a, b",
-                    ).value
-                )
+                self._parse_typed_param(params, param_types)
         elif self._match(TokenType.LPAREN):
+            use_parens = True
             if not self._check(TokenType.RPAREN):
-                params.append(
-                    self._expect(
-                        TokenType.IDENTIFIER,
-                        "Expected a parameter name.",
-                        "Example: function add with a, b",
-                    ).value
-                )
+                self._parse_typed_param(params, param_types)
                 while self._match(TokenType.COMMA):
-                    params.append(
-                        self._expect(
-                            TokenType.IDENTIFIER,
-                            "Expected a parameter name after ','.",
-                            "Example: function add with a, b",
-                        ).value
-                    )
+                    self._parse_typed_param(params, param_types)
             self._expect(
                 TokenType.RPAREN,
                 "Expected ')' after function parameters.",
                 "Close the parameter list with ')'.",
             )
+
+        return_type: str | None = None
+        if self._match(TokenType.ARROW):
+            ret_tok = self._expect_type_name(
+                "Expected a return type name after '->'.",
+                "Example: function add(a as number, b as number) -> number",
+            )
+            return_type = ret_tok.lexeme
 
         self._skip_optional_colon_hint("function")
         self._expect_block_start("function")
@@ -390,7 +413,103 @@ class Parser:
             "Add 'end' on a new line at the end of the function.",
         )
         self._expect_statement_end()
-        return FunctionStmt(name=name_tok.value, params=params, body=body, line=tok.line, column=tok.column)
+        return FunctionStmt(
+            name=name_tok.value,
+            params=params,
+            body=body,
+            param_types=param_types or None,
+            return_type=return_type,
+            use_parens=use_parens,
+            line=tok.line,
+            column=tok.column,
+        )
+
+    def _parse_typed_param(self, params: list[str], param_types: dict[str, str]) -> None:
+        param_tok = self._expect(
+            TokenType.IDENTIFIER,
+            "Expected a parameter name.",
+            "Example: function add(a as number, b as number) -> number",
+        )
+        params.append(param_tok.value)
+        if self._match(TokenType.AS):
+            type_tok = self._expect_type_name(
+                f"Expected a type name after 'as' for parameter '{param_tok.value}'.",
+                "Supported types: text, number, decimal, bool, list, dict, none, any.",
+            )
+            param_types[param_tok.value] = type_tok.lexeme
+
+    def _parse_test(self) -> TestStmt:
+        tok = self._advance()  # Consume 'test'
+        name_tok = self._expect(
+            TokenType.STRING,
+            "Expected a test name string after 'test'.",
+            'Example: test "addition works"',
+        )
+        self._skip_optional_colon_hint("test")
+        self._expect_block_start("test")
+        body = self._parse_block({TokenType.END}, "test")
+        self._expect(
+            TokenType.END,
+            f"Missing 'end' to close test '{name_tok.value}'.",
+            "Add 'end' on a new line at the end of the test block.",
+        )
+        self._expect_statement_end()
+        return TestStmt(name=name_tok.value, body=body, line=tok.line, column=tok.column)
+
+    _EXPECT_MATCHERS: frozenset[str] = frozenset(
+        {
+            "to_equal",
+            "to_not_equal",
+            "to_be",
+            "to_contain",
+            "to_be_above",
+            "to_be_below",
+            "to_be_true",
+            "to_be_false",
+            "to_be_none",
+            "to_be_nothing",
+        }
+    )
+
+    def _looks_like_expect(self) -> bool:
+        """Look ahead on the current line to distinguish `expect ... <matcher>` from variable usage."""
+        idx = self.pos + 1
+        depth = 0
+        while idx < len(self.tokens):
+            t = self.tokens[idx]
+            if t.type in (TokenType.NEWLINE, TokenType.EOF):
+                return False
+            if t.type in (TokenType.LPAREN, TokenType.LBRACKET, TokenType.LBRACE):
+                depth += 1
+            elif t.type in (TokenType.RPAREN, TokenType.RBRACKET, TokenType.RBRACE):
+                depth = max(0, depth - 1)
+            elif depth == 0 and t.type == TokenType.IDENTIFIER and t.value in self._EXPECT_MATCHERS:
+                return True
+            idx += 1
+        return False
+
+    def _parse_expect(self) -> ExpectStmt:
+        tok = self._advance()  # Consume 'expect'
+        actual = self._parse_expr()
+        matcher_tok = self._peek()
+        if matcher_tok.type != TokenType.IDENTIFIER or matcher_tok.value not in self._EXPECT_MATCHERS:
+            self._raise(
+                matcher_tok,
+                f"Expected an assertion matcher after 'expect' expression, got {matcher_tok.lexeme or 'end of line'!r}.",
+                suggestion="Use one of: to_equal, to_not_equal, to_be, to_contain, to_be_above, to_be_below, to_be_true, to_be_false, to_be_none.",
+            )
+        self._advance()
+        matcher = matcher_tok.value
+        expected: Expr | None = None
+        if matcher not in ("to_be_true", "to_be_false", "to_be_none", "to_be_nothing"):
+            if self._check(TokenType.NEWLINE, TokenType.EOF):
+                self._raise(
+                    matcher_tok,
+                    f"Expected a value after '{matcher}'.",
+                    suggestion=f"Example: expect result {matcher} 15",
+                )
+            expected = self._parse_expr()
+        return ExpectStmt(actual=actual, matcher=matcher, expected=expected, line=tok.line, column=tok.column)
 
     def _parse_return(self) -> ReturnStmt:
         tok = self._advance()  # Consume 'return'
@@ -886,6 +1005,15 @@ class Parser:
     def _expect_member_name(self, message: str, suggestion: str) -> Token:
         tok = self._peek()
         if tok.type not in (TokenType.EOF, TokenType.NEWLINE, TokenType.STRING) and tok.lexeme.isidentifier():
+            return self._advance()
+        self._raise(tok, message, suggestion=suggestion)
+
+    def _expect_type_name(self, message: str, suggestion: str) -> Token:
+        """Accept identifier or type-keyword tokens like `nothing` after `as` / `->`."""
+        tok = self._peek()
+        if tok.type == TokenType.NOTHING or (
+            tok.type not in (TokenType.EOF, TokenType.NEWLINE, TokenType.STRING) and tok.lexeme.isidentifier()
+        ):
             return self._advance()
         self._raise(tok, message, suggestion=suggestion)
 

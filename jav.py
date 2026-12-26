@@ -9,11 +9,15 @@ import sys
 import traceback
 from pathlib import Path
 
+from analyzer import analyze_path
 from compiler import JavError, __version__
 from compiler.interpreter import Interpreter
 from compiler.lexer import Lexer
 from compiler.parser import Parser
 from compiler.runtime import format_value
+from formatter import format_file, format_path
+from packages import PackageManager
+from testing import run_tests
 
 BANNER = f"""JAV Programming Language v{__version__}
 Type JAV code to run it, 'help' for commands, or 'exit' to quit."""
@@ -21,20 +25,31 @@ Type JAV code to run it, 'help' for commands, or 'exit' to quit."""
 HELP_TEXT = f"""JAV Programming Language v{__version__}
 
 Usage:
-  python jav.py                     Start the interactive REPL
-  python jav.py run <file.jav>      Run a JAV program
-  python jav.py check <file.jav>    Check syntax without running
-  python jav.py tokens <file.jav>   Print tokens produced by the lexer
-  python jav.py ast <file.jav>      Print the parsed AST
-  python jav.py version             Show version information
-  python jav.py help                Show this help message
+  python jav.py                              Start the interactive REPL
+  python jav.py run <file.jav>               Run a JAV program
+  python jav.py check <file.jav>             Check syntax without running
+  python jav.py tokens <file.jav>            Print tokens produced by the lexer
+  python jav.py ast <file.jav>               Print the parsed AST
+  python jav.py format <path>                Format file or project (stdout)
+  python jav.py format <path> --check        Exit non-zero if formatting is needed
+  python jav.py format <path> --write        Format file(s) in place
+  python jav.py analyze <path> [--strict]    Run static analysis without executing
+  python jav.py test [<path>] [--verbose]    Discover and run JAV test blocks
+  python jav.py init [--force]               Create jav.toml project manifest
+  python jav.py install [<pkg_or_path>]      Install local package(s)
+  python jav.py uninstall <pkg>              Uninstall a package
+  python jav.py list                         List installed packages
+  python jav.py update [<pkg>]               Update installed local package(s)
+  python jav.py version                      Show version information
+  python jav.py help                         Show this help message
 
 Options:
-  --debug                           Show full Python traceback on errors
-  --sandbox <dir>                   Restrict file I/O to a specific folder
+  --debug                                    Show full Python traceback on errors
+  --sandbox <dir>                            Restrict file I/O to a specific folder
+  --registry <dir>                           Local registry folder for package commands
 """
 
-_BLOCK_OPENERS = {"if", "repeat", "while", "for", "function", "try"}
+_BLOCK_OPENERS = {"if", "repeat", "while", "for", "function", "try", "test"}
 
 
 def _read_source_file(file_path: str) -> tuple[Path, str]:
@@ -69,6 +84,21 @@ def _print_error(err: Exception, *, debug: bool) -> None:
     if debug:
         print("\n--- Debug Traceback ---", file=sys.stderr)
         traceback.print_exc(file=sys.stderr)
+
+
+def _extract_flag_value(args: list[str], flag: str) -> tuple[str | None, list[str]]:
+    if flag not in args:
+        return None, args
+    idx = args.index(flag)
+    if idx + 1 >= len(args):
+        raise JavError(
+            f"Missing value after '{flag}'.",
+            filename="<cli>",
+            suggestion=f"Provide a value after {flag}.",
+        )
+    value = args[idx + 1]
+    remaining = args[:idx] + args[idx + 2 :]
+    return value, remaining
 
 
 def run_file(file_path: str, *, debug: bool = False, sandbox_dir: str | None = None) -> int:
@@ -135,6 +165,127 @@ def show_ast(file_path: str, *, debug: bool = False) -> int:
     except JavError as err:
         _print_error(err, debug=debug)
         return 1
+
+
+def cmd_format(args: list[str]) -> int:
+    """Handle `jav format <path> [--check | --write]`."""
+    check_only = "--check" in args
+    write_in_place = "--write" in args
+    positional = [a for a in args if a not in ("--check", "--write")]
+    if not positional:
+        print(
+            "Error: Missing file or folder path for 'format'.\n\nSuggestion: Run like: python jav.py format examples/hello.jav",
+            file=sys.stderr,
+        )
+        return 1
+
+    target = Path(positional[0])
+    if not target.exists():
+        print(f"Error: Path not found: {target}", file=sys.stderr)
+        return 1
+
+    if target.is_file() and not check_only and not write_in_place:
+        res = format_file(target, write=False)
+        sys.stdout.write(res.formatted)
+        return 0
+
+    results = format_path(target, write=write_in_place)
+    if not results:
+        print(f"No .jav files found in {target}.")
+        return 0
+
+    changed = [r for r in results if r.changed]
+    if check_only:
+        if changed:
+            print("Files needing formatting:", file=sys.stderr)
+            for item in changed:
+                print(f"  {item.path}", file=sys.stderr)
+            return 1
+        print(f"OK: {len(results)} file(s) already formatted.")
+        return 0
+
+    if write_in_place:
+        for item in changed:
+            print(f"Formatted: {item.path}")
+        print(f"Done: {len(changed)} updated, {len(results) - len(changed)} unchanged.")
+        return 0
+
+    # Printing multiple files to stdout when target is a directory
+    for item in results:
+        print(f"# --- {item.path} ---")
+        sys.stdout.write(item.formatted)
+    return 0
+
+
+def cmd_analyze(args: list[str]) -> int:
+    """Handle `jav analyze <path> [--strict]`."""
+    strict = "--strict" in args
+    positional = [a for a in args if a != "--strict"]
+    if not positional:
+        print(
+            "Error: Missing file or folder path for 'analyze'.\n\nSuggestion: Run like: python jav.py analyze examples/hello.jav",
+            file=sys.stderr,
+        )
+        return 1
+
+    target = Path(positional[0])
+    if not target.exists():
+        print(f"Error: Path not found: {target}", file=sys.stderr)
+        return 1
+
+    diagnostics = analyze_path(target)
+    errors = [d for d in diagnostics if d.severity == "error"]
+    warnings = [d for d in diagnostics if d.severity == "warning"]
+
+    for diag in diagnostics:
+        print(diag.format())
+
+    if not diagnostics:
+        print(f"OK: No issues found in {target}.")
+        return 0
+
+    print(f"\nSummary: {len(errors)} error(s), {len(warnings)} warning(s).")
+    if errors or (strict and warnings):
+        return 1
+    return 0
+
+
+def cmd_test(args: list[str], *, sandbox_dir: str | None = None) -> int:
+    """Handle `jav test [<path>] [--verbose]`."""
+    verbose = "--verbose" in args or "-v" in args
+    positional = [a for a in args if a not in ("--verbose", "-v")]
+    target = Path(positional[0]) if positional else None
+
+    if target is not None and not target.exists():
+        print(f"Error: Test path not found: {target}", file=sys.stderr)
+        return 1
+
+    sandbox_root = Path(sandbox_dir).resolve() if sandbox_dir else None
+    suite = run_tests(target, sandbox_root=sandbox_root)
+
+    if suite.total == 0 and not suite.file_errors:
+        print("No JAV test blocks found.")
+        return 0
+
+    for fname, err_msg in suite.file_errors:
+        print(f"ERROR in {fname}:\n{err_msg}", file=sys.stderr)
+
+    for res in suite.results:
+        if res.status == "passed":
+            if verbose:
+                print(f"PASS  {res.filename}:{res.line}  {res.name} ({res.duration_ms:.2f}ms)")
+        elif res.status == "failed":
+            loc = f"{res.filename}:{res.failure_line or res.line}"
+            print(f"FAIL  {loc}  {res.name}\n      {res.message}")
+        else:
+            loc = f"{res.filename}:{res.failure_line or res.line}"
+            print(f"ERROR {loc}  {res.name}\n      {res.message}")
+
+    print(
+        f"\nTests: {suite.passed} passed, {suite.failed} failed, {suite.errors} error(s) "
+        f"({suite.total} total in {suite.duration_ms:.2f}ms)"
+    )
+    return 0 if suite.ok else 1
 
 
 def _update_block_depth(line: str, current_depth: int) -> int:
@@ -224,10 +375,20 @@ def main(argv: list[str] | None = None) -> int:
         debug = True
         args.remove("--debug")
 
+    try:
+        sandbox_dir, args = _extract_flag_value(args, "--sandbox")
+        registry_dir_str, args = _extract_flag_value(args, "--registry")
+    except JavError as err:
+        _print_error(err, debug=debug)
+        return 1
+
+    registry_dir = Path(registry_dir_str) if registry_dir_str else None
+
     if not args:
         return start_repl(debug=debug)
 
     command = args[0]
+    rest = args[1:]
 
     if command in ("version", "--version", "-v"):
         print(f"JAV Programming Language v{__version__}")
@@ -241,45 +402,97 @@ def main(argv: list[str] | None = None) -> int:
         return start_repl(debug=debug)
 
     if command == "run":
-        if len(args) < 2:
+        if not rest:
             print(
                 "Error: Missing script path.\n\nSuggestion: Run like: python jav.py run examples/hello.jav",
                 file=sys.stderr,
             )
             return 1
-        sandbox_dir: str | None = None
-        if "--sandbox" in args:
-            idx = args.index("--sandbox")
-            if idx + 1 >= len(args):
-                print("Error: Missing directory path after '--sandbox'.", file=sys.stderr)
-                return 1
-            sandbox_dir = args[idx + 1]
-        return run_file(args[1], debug=debug, sandbox_dir=sandbox_dir)
+        return run_file(rest[0], debug=debug, sandbox_dir=sandbox_dir)
 
     if command == "check":
-        if len(args) < 2:
+        if not rest:
             print(
                 "Error: Missing script path.\n\nSuggestion: Run like: python jav.py check examples/hello.jav",
                 file=sys.stderr,
             )
             return 1
-        return check_file(args[1], debug=debug)
+        return check_file(rest[0], debug=debug)
 
     if command == "tokens":
-        if len(args) < 2:
+        if not rest:
             print("Error: Missing script path for 'tokens'.", file=sys.stderr)
             return 1
-        return show_tokens(args[1], debug=debug)
+        return show_tokens(rest[0], debug=debug)
 
     if command == "ast":
-        if len(args) < 2:
+        if not rest:
             print("Error: Missing script path for 'ast'.", file=sys.stderr)
             return 1
-        return show_ast(args[1], debug=debug)
+        return show_ast(rest[0], debug=debug)
+
+    if command == "format":
+        return cmd_format(rest)
+
+    if command == "analyze":
+        return cmd_analyze(rest)
+
+    if command == "test":
+        return cmd_test(rest, sandbox_dir=sandbox_dir)
+
+    if command in ("init", "install", "uninstall", "list", "update"):
+        try:
+            pm = PackageManager(Path.cwd(), registry_dir=registry_dir)
+            if command == "init":
+                force = "--force" in rest
+                name_val, _ = _extract_flag_value([a for a in rest if a != "--force"], "--name")
+                manifest_path = pm.init_project(name=name_val, force=force)
+                print(f"Initialized JAV project: {manifest_path}")
+                return 0
+            if command == "install":
+                spec = rest[0] if rest else None
+                installed = pm.install(spec)
+                if not installed:
+                    print("No dependencies to install.")
+                else:
+                    for pkg in installed:
+                        print(
+                            f"Installed {pkg.name} v{pkg.version}\n"
+                            f"  source: {pkg.source_dir}\n"
+                            f"  entry:  {pkg.entry}"
+                        )
+                return 0
+            if command == "uninstall":
+                if not rest:
+                    print("Error: Missing package name for 'uninstall'.", file=sys.stderr)
+                    return 1
+                removed = pm.uninstall(rest[0])
+                print(f"Uninstalled {removed.name} v{removed.version}.")
+                return 0
+            if command == "list":
+                packages = pm.list_installed()
+                if not packages:
+                    print("No packages installed.")
+                else:
+                    for pkg in packages:
+                        print(f"  {pkg.name} v{pkg.version}  (entry: {pkg.entry}, source: {pkg.source})")
+                return 0
+            if command == "update":
+                target_pkg = rest[0] if rest else None
+                updated = pm.update(target_pkg)
+                if not updated:
+                    print("No installed packages to update.")
+                else:
+                    for pkg in updated:
+                        print(f"Updated {pkg.name} v{pkg.version} from {pkg.source_dir}")
+                return 0
+        except JavError as err:
+            _print_error(err, debug=debug)
+            return 1
 
     # Convenience: allow `python jav.py script.jav`
     if command.endswith(".jav"):
-        return run_file(command, debug=debug)
+        return run_file(command, debug=debug, sandbox_dir=sandbox_dir)
 
     print(
         f"Error: Unknown command '{command}'.\n\nSuggestion: Run 'python jav.py help' to see available commands.",

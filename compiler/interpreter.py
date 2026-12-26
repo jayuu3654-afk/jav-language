@@ -5,6 +5,7 @@ Does NOT use Python's eval() or exec() anywhere.
 
 from __future__ import annotations
 
+import tomllib
 from pathlib import Path
 from typing import Any, Callable
 
@@ -12,6 +13,7 @@ from compiler.ast_nodes import (
     BinaryExpr,
     CallExpr,
     DictExpr,
+    ExpectStmt,
     Expr,
     ExprStmt,
     FailStmt,
@@ -33,11 +35,13 @@ from compiler.ast_nodes import (
     SkipStmt,
     Statement,
     StopStmt,
+    TestStmt,
     TryStmt,
     UnaryExpr,
     WhileStmt,
 )
 from compiler.errors import (
+    JavAssertionError,
     JavError,
     JavImportError,
     JavIndexError,
@@ -63,6 +67,7 @@ from compiler.runtime import (
     values_equal,
 )
 from standard_library import create_builtins, get_stdlib_module
+from typechecker.types import check_value_type, normalize_type_name
 
 MAX_CALL_DEPTH = 200
 
@@ -172,7 +177,7 @@ class Interpreter:
 
             if isinstance(stmt, SetStmt):
                 value = self._eval_expr(stmt.value)
-                self._assign_target(stmt.target, value)
+                self._assign_target(stmt.target, value, type_annotation=stmt.type_annotation, node=stmt)
                 return None
 
             if isinstance(stmt, IfStmt):
@@ -238,6 +243,25 @@ class Interpreter:
                 return None
 
             if isinstance(stmt, FunctionStmt):
+                norm_param_types = {
+                    p: normalize_type_name(
+                        t,
+                        filename=self.current_filename,
+                        line=stmt.line,
+                        column=stmt.column,
+                    )
+                    for p, t in (stmt.param_types or {}).items()
+                }
+                norm_return_type = (
+                    normalize_type_name(
+                        stmt.return_type,
+                        filename=self.current_filename,
+                        line=stmt.line,
+                        column=stmt.column,
+                    )
+                    if stmt.return_type is not None
+                    else None
+                )
                 fn = JavFunction(
                     name=stmt.name,
                     params=stmt.params,
@@ -245,6 +269,8 @@ class Interpreter:
                     closure=self.current_env,
                     filename=self.current_filename,
                     source_lines=self.current_source_lines,
+                    param_types=norm_param_types,
+                    return_type=norm_return_type,
                 )
                 self.current_env.define(stmt.name, fn)
                 return None
@@ -275,6 +301,14 @@ class Interpreter:
                 msg = format_value(self._eval_expr(stmt.message))
                 raise JavRuntimeError(msg)
 
+            if isinstance(stmt, TestStmt):
+                # Test blocks are executed by the native `jav test` runner, skipped during `jav run`.
+                return None
+
+            if isinstance(stmt, ExpectStmt):
+                self._exec_expect(stmt)
+                return None
+
             if isinstance(stmt, ExprStmt):
                 expr = stmt.expression
                 value = self._eval_expr(expr)
@@ -299,8 +333,126 @@ class Interpreter:
             last_value = self._exec_stmt(stmt)
         return last_value
 
-    def _assign_target(self, target: Identifier | IndexExpr | MemberExpr, value: Any) -> None:
+    def _exec_expect(self, stmt: ExpectStmt) -> None:
+        actual = self._eval_expr(stmt.actual)
+        matcher = stmt.matcher
+
+        if matcher == "to_be_true":
+            if actual is not True:
+                raise JavAssertionError(
+                    f"Expected true, got {format_value(actual, nested=True)}.",
+                    filename=self.current_filename,
+                    line=stmt.line,
+                    column=stmt.column,
+                )
+            return
+        if matcher == "to_be_false":
+            if actual is not False:
+                raise JavAssertionError(
+                    f"Expected false, got {format_value(actual, nested=True)}.",
+                    filename=self.current_filename,
+                    line=stmt.line,
+                    column=stmt.column,
+                )
+            return
+        if matcher in ("to_be_none", "to_be_nothing"):
+            if actual is not None:
+                raise JavAssertionError(
+                    f"Expected nothing, got {format_value(actual, nested=True)}.",
+                    filename=self.current_filename,
+                    line=stmt.line,
+                    column=stmt.column,
+                )
+            return
+
+        assert stmt.expected is not None
+        expected = self._eval_expr(stmt.expected)
+
+        if matcher in ("to_equal", "to_be"):
+            if not values_equal(actual, expected):
+                raise JavAssertionError(
+                    f"Expected {format_value(expected, nested=True)}, got {format_value(actual, nested=True)}.",
+                    filename=self.current_filename,
+                    line=stmt.line,
+                    column=stmt.column,
+                )
+            return
+        if matcher == "to_not_equal":
+            if values_equal(actual, expected):
+                raise JavAssertionError(
+                    f"Expected value not to equal {format_value(expected, nested=True)}, but it did.",
+                    filename=self.current_filename,
+                    line=stmt.line,
+                    column=stmt.column,
+                )
+            return
+        if matcher == "to_contain":
+            if not self._eval_contains(actual, expected):
+                raise JavAssertionError(
+                    f"Expected {format_value(actual, nested=True)} to contain {format_value(expected, nested=True)}.",
+                    filename=self.current_filename,
+                    line=stmt.line,
+                    column=stmt.column,
+                )
+            return
+        if matcher == "to_be_above":
+            if not ((is_number(actual) and is_number(expected)) and actual > expected):
+                raise JavAssertionError(
+                    f"Expected {format_value(actual, nested=True)} to be above {format_value(expected, nested=True)}.",
+                    filename=self.current_filename,
+                    line=stmt.line,
+                    column=stmt.column,
+                )
+            return
+        if matcher == "to_be_below":
+            if not ((is_number(actual) and is_number(expected)) and actual < expected):
+                raise JavAssertionError(
+                    f"Expected {format_value(actual, nested=True)} to be below {format_value(expected, nested=True)}.",
+                    filename=self.current_filename,
+                    line=stmt.line,
+                    column=stmt.column,
+                )
+            return
+
+        raise JavRuntimeError(f"Unknown assertion matcher: '{matcher}'.")
+
+    def _assign_target(
+        self,
+        target: Identifier | IndexExpr | MemberExpr,
+        value: Any,
+        *,
+        type_annotation: str | None = None,
+        node: Node | None = None,
+    ) -> None:
         if isinstance(target, Identifier):
+            if type_annotation is not None:
+                norm_type = normalize_type_name(
+                    type_annotation,
+                    filename=self.current_filename,
+                    line=node.line if node else None,
+                    column=node.column if node else None,
+                )
+                check_value_type(
+                    value,
+                    norm_type,
+                    context=f"variable '{target.name}'",
+                    filename=self.current_filename,
+                    line=node.line if node else None,
+                    column=node.column if node else None,
+                )
+                self.current_env.define(target.name, value, declared_type=norm_type)
+                return
+
+            existing_type = self.current_env.get_declared_type(target.name)
+            if existing_type is not None:
+                check_value_type(
+                    value,
+                    existing_type,
+                    context=f"variable '{target.name}'",
+                    filename=self.current_filename,
+                    line=node.line if node else None,
+                    column=node.column if node else None,
+                )
             self.current_env.assign(target.name, value)
             return
 
@@ -394,6 +546,30 @@ class Interpreter:
         cwd = Path.cwd()
         candidates.append(cwd / target)
         candidates.append(cwd / rel_name)
+
+        # Installed local packages in `jav_packages/<name>/`
+        package_roots: list[Path] = [self.sandbox_root]
+        if self.current_filename and self.current_filename != "<stdin>":
+            package_roots.insert(0, Path(self.current_filename).resolve().parent)
+        package_roots.append(Path.cwd())
+        for root in package_roots:
+            pkg_dir = root / "jav_packages" / target
+            if pkg_dir.is_dir():
+                entry_rel = "main.jav"
+                for manifest_name in ("jav_package.toml", "jav.toml"):
+                    manifest_path = pkg_dir / manifest_name
+                    if manifest_path.is_file():
+                        try:
+                            meta = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+                            pkg_section = meta.get("package") or meta.get("project") or {}
+                            if isinstance(pkg_section.get("entry"), str):
+                                entry_rel = pkg_section["entry"]
+                        except (OSError, tomllib.TOMLDecodeError):
+                            pass
+                        break
+                entry_path = (pkg_dir / entry_rel).resolve()
+                if entry_path.is_relative_to(pkg_dir.resolve()) and entry_path.is_file():
+                    return entry_path
 
         for candidate in candidates:
             if candidate.is_file():
@@ -747,7 +923,17 @@ class Interpreter:
 
             call_env = Environment(parent=callee.closure)
             for param_name, arg_value in zip(callee.params, args):
-                call_env.define(param_name, arg_value)
+                expected_param_type = callee.param_types.get(param_name)
+                if expected_param_type is not None:
+                    check_value_type(
+                        arg_value,
+                        expected_param_type,
+                        context=f"parameter '{param_name}' of function '{callee.name}'",
+                        filename=self.current_filename,
+                        line=node.line,
+                        column=node.column,
+                    )
+                call_env.define(param_name, arg_value, declared_type=expected_param_type)
 
             prev_env = self.current_env
             prev_file = self.current_filename
@@ -760,6 +946,15 @@ class Interpreter:
                 for stmt in callee.body:
                     self._exec_stmt(stmt)
             except ReturnSignal as ret:
+                if callee.return_type is not None:
+                    check_value_type(
+                        ret.value,
+                        callee.return_type,
+                        context=f"return value of function '{callee.name}'",
+                        filename=callee.filename,
+                        line=node.line,
+                        column=node.column,
+                    )
                 return ret.value
             except StopSignal:
                 raise JavRuntimeError(
@@ -776,6 +971,15 @@ class Interpreter:
                 self.current_env = prev_env
                 self.current_filename = prev_file
                 self.current_source_lines = prev_lines
+            if callee.return_type is not None:
+                check_value_type(
+                    None,
+                    callee.return_type,
+                    context=f"return value of function '{callee.name}'",
+                    filename=callee.filename,
+                    line=node.line,
+                    column=node.column,
+                )
             return None
 
         raise JavTypeError(

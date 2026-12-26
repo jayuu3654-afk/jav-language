@@ -156,3 +156,15 @@ class JavNetworkError(JavRuntimeError):
     """Raised when an HTTP or network operation fails or times out."""
 
     error_type = "NetworkError"
+
+
+class JavAssertionError(JavRuntimeError):
+    """Raised when an `expect` assertion inside a JAV test fails."""
+
+    error_type = "AssertionError"
+
+
+class JavPackageError(JavError):
+    """Raised when package manifest validation, installation, or resolution fails."""
+
+    error_type = "PackageError"

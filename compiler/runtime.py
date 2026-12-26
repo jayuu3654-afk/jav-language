@@ -32,14 +32,21 @@ class Environment:
     def __init__(self, parent: Environment | None = None) -> None:
         self.parent = parent
         self.values: dict[str, Any] = {}
+        self.declared_types: dict[str, str] = {}
 
-    def define(self, name: str, value: Any) -> None:
+    def define(self, name: str, value: Any, declared_type: str | None = None) -> None:
         """Bind a variable directly in the current scope."""
         self.values[name] = value
+        if declared_type is not None:
+            self.declared_types[name] = declared_type
 
     def assign(self, name: str, value: Any) -> None:
         """Assign to a variable in the current scope."""
         self.values[name] = value
+
+    def get_declared_type(self, name: str) -> str | None:
+        """Return a variable's declared type annotation in the current scope, if any."""
+        return self.declared_types.get(name)
 
     def get(
         self,
@@ -93,6 +100,8 @@ class JavFunction:
     closure: Environment
     filename: str = "<stdin>"
     source_lines: list[str] = field(default_factory=list)
+    param_types: dict[str, str] = field(default_factory=dict)
+    return_type: str | None = None
 
     def __repr__(self) -> str:
         return f"<function {self.name}>"

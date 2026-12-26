@@ -44,10 +44,15 @@ class ShowStmt(Statement):
 
 @dataclass(frozen=True)
 class SetStmt(Statement):
-    """Assigns a value to a variable, list index, or dictionary field."""
+    """Assigns a value to a variable, list index, or dictionary field.
+
+    Supports both `set x to expr` and `let x [as type] = expr`.
+    """
 
     target: Identifier | IndexExpr | MemberExpr
     value: Expr
+    type_annotation: str | None = None
+    keyword: str = "set"
 
 
 @dataclass(frozen=True)
@@ -97,11 +102,14 @@ class ForEachStmt(Statement):
 
 @dataclass(frozen=True)
 class FunctionStmt(Statement):
-    """Function declaration: `function <name> [with params] ... end`."""
+    """Function declaration: `function <name> [with params | (params)] [-> type] ... end`."""
 
     name: str
     params: list[str]
     body: list[Statement]
+    param_types: dict[str, str] | None = None
+    return_type: str | None = None
+    use_parens: bool = False
 
 
 @dataclass(frozen=True)
@@ -144,6 +152,23 @@ class FailStmt(Statement):
     """Explicitly raises a JAV runtime error."""
 
     message: Expr
+
+
+@dataclass(frozen=True)
+class TestStmt(Statement):
+    """Test case declaration: `test "description" ... end`."""
+
+    name: str
+    body: list[Statement]
+
+
+@dataclass(frozen=True)
+class ExpectStmt(Statement):
+    """Assertion statement: `expect <actual> <matcher> [<expected>]`."""
+
+    actual: Expr
+    matcher: str
+    expected: Expr | None = None
 
 
 @dataclass(frozen=True)
