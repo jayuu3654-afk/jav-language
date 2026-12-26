@@ -175,6 +175,17 @@ def jav_type_name(value: Any) -> str:
         return "function"
     if isinstance(value, JavModule):
         return "module"
+    cls_name = type(value).__name__
+    if cls_name == "JavTask":
+        return "task"
+    if cls_name == "JavFuture":
+        return "future"
+    if cls_name == "JavChannel":
+        return "channel"
+    if cls_name == "JavMutex":
+        return "mutex"
+    if cls_name == "JavSemaphore":
+        return "semaphore"
     return "unknown"
 
 

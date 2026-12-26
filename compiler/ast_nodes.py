@@ -102,7 +102,7 @@ class ForEachStmt(Statement):
 
 @dataclass(frozen=True)
 class FunctionStmt(Statement):
-    """Function declaration: `function <name> [with params | (params)] [-> type] ... end`."""
+    """Function declaration: `[async] function <name> [with params | (params)] [-> type] ... end`."""
 
     name: str
     params: list[str]
@@ -110,6 +110,7 @@ class FunctionStmt(Statement):
     param_types: dict[str, str] | None = None
     return_type: str | None = None
     use_parens: bool = False
+    is_async: bool = False
 
 
 @dataclass(frozen=True)
@@ -228,6 +229,13 @@ class UnaryExpr(Expr):
     """Prefix unary operation (`-x`, `not x`)."""
 
     operator: str
+    operand: Expr
+
+
+@dataclass(frozen=True)
+class AwaitExpr(Expr):
+    """Asynchronous await expression (`await expr`)."""
+
     operand: Expr
 
 

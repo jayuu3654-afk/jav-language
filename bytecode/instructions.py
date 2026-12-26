@@ -25,6 +25,8 @@ class OpCode(IntEnum):
     LOAD_NAME = 0x10
     STORE_NAME = 0x11
     DEFINE_TYPED = 0x12
+    LOAD_FAST = 0x13     # JBC v2: indexed local slot load
+    STORE_FAST = 0x14    # JBC v2: indexed local slot store
 
     # Arithmetic & unary
     BINARY_ADD = 0x20
@@ -65,6 +67,8 @@ class OpCode(IntEnum):
     CALL_FUNCTION = 0x61
     CALL_IF_ZERO_ARG = 0x62
     RETURN_VALUE = 0x63
+    MAKE_ASYNC_FUNCTION = 0x64  # JBC v2: async closure returning JavTask
+    AWAIT_VALUE = 0x65          # JBC v2: suspend task until future/task resolves
 
     # Iteration
     MAKE_ITER = 0x70
@@ -95,6 +99,7 @@ CONST_INDEX_OPCODES: frozenset[OpCode] = frozenset(
     {
         OpCode.LOAD_CONST,
         OpCode.MAKE_FUNCTION,
+        OpCode.MAKE_ASYNC_FUNCTION,
     }
 )
 
@@ -116,6 +121,8 @@ OPCODE_DOCS: dict[OpCode, str] = {
     OpCode.LOAD_NAME: "Resolve variable name in lexical scope and push its value.",
     OpCode.STORE_NAME: "Pop top value and store into variable name in current scope.",
     OpCode.DEFINE_TYPED: "Pop top value, validate against declared type, and bind variable.",
+    OpCode.LOAD_FAST: "Push indexed local slot frame.locals[operand] (with scope fallback if unset).",
+    OpCode.STORE_FAST: "Pop top value and store into indexed local slot frame.locals[operand].",
     OpCode.BINARY_ADD: "Pop b, a; push a + b (numbers, text concatenation, or list concat).",
     OpCode.BINARY_SUB: "Pop b, a; push a - b.",
     OpCode.BINARY_MUL: "Pop b, a; push a * b (numbers or text repetition).",
@@ -146,6 +153,8 @@ OPCODE_DOCS: dict[OpCode, str] = {
     OpCode.CALL_FUNCTION: "Pop operand args and callee; invoke and push return value.",
     OpCode.CALL_IF_ZERO_ARG: "If top value is a 0-arg user closure, call it and push result.",
     OpCode.RETURN_VALUE: "Pop return value, check return type, unwind frame.",
+    OpCode.MAKE_ASYNC_FUNCTION: "Build async closure from CodeObject constants[operand] returning a JavTask.",
+    OpCode.AWAIT_VALUE: "Await a JavTask/JavFuture cooperatively (passes through non-future values).",
     OpCode.MAKE_ITER: "Pop iterable and push an iterator.",
     OpCode.FOR_ITER: "Peek iterator; push next item or pop and jump to operand.",
     OpCode.CHECK_REPEAT_COUNT: "Validate top value is a non-negative integer.",

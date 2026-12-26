@@ -14,6 +14,7 @@ from bytecode.code_object import CodeObject
 from bytecode.constants import ConstantPool
 from bytecode.instructions import UNARY_EXPECT_MATCHERS, Instruction, OpCode
 from compiler.ast_nodes import (
+    AwaitExpr,
     BinaryExpr,
     CallExpr,
     DictExpr,
@@ -88,6 +89,9 @@ class BytecodeCompiler:
         param_types: dict[str, str] | None = None,
         return_type: str | None = None,
         is_function: bool = False,
+        is_async: bool = False,
+        local_names: list[str] | None = None,
+        use_fast_locals: bool = False,
     ) -> None:
         self.name = name
         self.filename = filename
@@ -96,6 +100,10 @@ class BytecodeCompiler:
         self.param_types = dict(param_types or {})
         self.return_type = return_type
         self.is_function = is_function
+        self.is_async = is_async
+        self.local_names = list(local_names or [])
+        self._local_slots: dict[str, int] = {n: i for i, n in enumerate(self.local_names)}
+        self._use_fast_locals = use_fast_locals
         self.constants = ConstantPool()
         self.instructions: list[Instruction] = []
         self._loops: list[_LoopContext] = []
@@ -128,8 +136,77 @@ class BytecodeCompiler:
             param_types=self.param_types,
             return_type=self.return_type,
             is_function=self.is_function,
+            is_async=self.is_async,
+            local_names=self.local_names,
             source_lines=self.source_lines,
         )
+
+    def _emit_load_var(self, name: str, line: int, col: int) -> None:
+        if self._use_fast_locals and name in self._local_slots:
+            self._emit(OpCode.LOAD_FAST, self._local_slots[name], line=line, column=col)
+        else:
+            self._emit(OpCode.LOAD_NAME, name, line=line, column=col)
+
+    def _emit_store_var(self, name: str, line: int, col: int) -> None:
+        if self._use_fast_locals and name in self._local_slots:
+            self._emit(OpCode.STORE_FAST, self._local_slots[name], line=line, column=col)
+        else:
+            self._emit(OpCode.STORE_NAME, name, line=line, column=col)
+
+    @staticmethod
+    def _body_has_nested_function(stmts: list[Statement]) -> bool:
+        for s in stmts:
+            if isinstance(s, FunctionStmt):
+                return True
+            if isinstance(s, IfStmt):
+                if BytecodeCompiler._body_has_nested_function(s.then_body):
+                    return True
+                for b in s.elif_branches:
+                    if BytecodeCompiler._body_has_nested_function(b.body):
+                        return True
+                if BytecodeCompiler._body_has_nested_function(s.else_body):
+                    return True
+            elif isinstance(s, (RepeatStmt, WhileStmt, ForEachStmt, TestStmt)):
+                if BytecodeCompiler._body_has_nested_function(s.body):
+                    return True
+            elif isinstance(s, TryStmt):
+                if BytecodeCompiler._body_has_nested_function(s.try_body) or BytecodeCompiler._body_has_nested_function(s.catch_body):
+                    return True
+        return False
+
+    @staticmethod
+    def _collect_local_names(params: list[str], stmts: list[Statement]) -> list[str]:
+        """Collect untyped local variable names suitable for O(1) indexed slots."""
+        names: list[str] = list(params)
+        seen = set(names)
+
+        def _visit(body: list[Statement]) -> None:
+            for s in body:
+                if isinstance(s, SetStmt) and isinstance(s.target, Identifier) and s.type_annotation is None:
+                    if s.target.name not in seen:
+                        seen.add(s.target.name)
+                        names.append(s.target.name)
+                elif isinstance(s, ForEachStmt):
+                    if s.variable not in seen:
+                        seen.add(s.variable)
+                        names.append(s.variable)
+                    _visit(s.body)
+                elif isinstance(s, (RepeatStmt, WhileStmt)):
+                    _visit(s.body)
+                elif isinstance(s, IfStmt):
+                    _visit(s.then_body)
+                    for b in s.elif_branches:
+                        _visit(b.body)
+                    _visit(s.else_body)
+                elif isinstance(s, TryStmt):
+                    if s.error_name and s.error_name not in seen:
+                        seen.add(s.error_name)
+                        names.append(s.error_name)
+                    _visit(s.try_body)
+                    _visit(s.catch_body)
+
+        _visit(stmts)
+        return names
 
     def _emit(self, opcode: OpCode, operand: Any = None, *, line: int = 1, column: int = 1) -> int:
         ip = len(self.instructions)
@@ -173,7 +250,7 @@ class BytecodeCompiler:
                     )
                     self._emit(OpCode.DEFINE_TYPED, (stmt.target.name, norm_type), line=line, column=col)
                 else:
-                    self._emit(OpCode.STORE_NAME, stmt.target.name, line=line, column=col)
+                    self._emit_store_var(stmt.target.name, line, col)
                 return
             if isinstance(stmt.target, IndexExpr):
                 self._compile_expr(stmt.target.target)
@@ -364,6 +441,12 @@ class BytecodeCompiler:
                 if stmt.return_type is not None
                 else None
             )
+            # Promote leaf functions (no nested closures) to fast indexed local slots!
+            has_nested = self._body_has_nested_function(stmt.body)
+            use_fast = not has_nested and not norm_param_types and not any(
+                isinstance(s, SetStmt) and s.type_annotation is not None for s in stmt.body
+            )
+            local_names = self._collect_local_names(stmt.params, stmt.body) if use_fast else []
             fn_compiler = BytecodeCompiler(
                 name=stmt.name,
                 filename=self.filename,
@@ -372,11 +455,15 @@ class BytecodeCompiler:
                 param_types=norm_param_types,
                 return_type=norm_ret,
                 is_function=True,
+                is_async=stmt.is_async,
+                local_names=local_names,
+                use_fast_locals=use_fast,
             )
             fn_code = fn_compiler.compile_function_body(stmt.body, end_line=line, end_col=col)
             const_idx = self.constants.add(fn_code)
-            self._emit(OpCode.MAKE_FUNCTION, const_idx, line=line, column=col)
-            self._emit(OpCode.STORE_NAME, stmt.name, line=line, column=col)
+            make_op = OpCode.MAKE_ASYNC_FUNCTION if stmt.is_async else OpCode.MAKE_FUNCTION
+            self._emit(make_op, const_idx, line=line, column=col)
+            self._emit_store_var(stmt.name, line, col)
             return
 
         if isinstance(stmt, ReturnStmt):
@@ -460,7 +547,7 @@ class BytecodeCompiler:
             return
 
         if isinstance(expr, Identifier):
-            self._emit(OpCode.LOAD_NAME, expr.name, line=line, column=col)
+            self._emit_load_var(expr.name, line, col)
             return
 
         if isinstance(expr, ListExpr):
@@ -474,6 +561,11 @@ class BytecodeCompiler:
                 self._compile_expr(entry.key)
                 self._compile_expr(entry.value)
             self._emit(OpCode.BUILD_DICT, len(expr.entries), line=line, column=col)
+            return
+
+        if isinstance(expr, AwaitExpr):
+            self._compile_expr(expr.operand)
+            self._emit(OpCode.AWAIT_VALUE, None, line=line, column=col)
             return
 
         if isinstance(expr, UnaryExpr):
@@ -544,19 +636,24 @@ class BytecodeCompiler:
         return self._skip_stack
 
 
-def compile_source(source: str, *, filename: str = "<stdin>") -> CodeObject:
+def compile_source(source: str, *, filename: str = "<stdin>", optimize: bool = False) -> CodeObject:
     """Lex, parse, and compile JAV source text into a `CodeObject`."""
     source_lines = source.splitlines()
     tokens = Lexer(source, filename=filename).tokenize()
     program = Parser(tokens, filename=filename, source_lines=source_lines).parse()
-    return BytecodeCompiler(
+    code = BytecodeCompiler(
         name="<module>",
         filename=filename,
         source_lines=source_lines,
     ).compile_program(program)
+    if optimize:
+        from bytecode.optimizer import optimize_code_object
+
+        return optimize_code_object(code)
+    return code
 
 
-def compile_file(path: Path) -> CodeObject:
+def compile_file(path: Path, *, optimize: bool = False) -> CodeObject:
     """Read and compile a `.jav` source file into a `CodeObject`."""
     source = path.read_text(encoding="utf-8")
-    return compile_source(source, filename=str(path))
+    return compile_source(source, filename=str(path), optimize=optimize)

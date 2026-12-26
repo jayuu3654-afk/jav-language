@@ -168,3 +168,21 @@ class JavPackageError(JavError):
     """Raised when package manifest validation, installation, or resolution fails."""
 
     error_type = "PackageError"
+
+
+class JavMemoryError(JavRuntimeError):
+    """Raised when the logical JAV heap limit is exceeded or an object lifecycle error occurs."""
+
+    error_type = "MemoryError"
+
+
+class JavResourceError(JavRuntimeError):
+    """Raised when managing or cleaning up a tracked runtime resource fails."""
+
+    error_type = "ResourceError"
+
+
+class JavCancelledError(JavRuntimeError):
+    """Raised when an asynchronous JAV task is cancelled."""
+
+    error_type = "CancelledError"

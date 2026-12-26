@@ -71,13 +71,15 @@ class JavClosure:
 
     code: CodeObject
     closure_scope: Scope
+    is_async: bool = False
     name: str = field(init=False)
 
     def __post_init__(self) -> None:
         self.name = self.code.name
 
     def __repr__(self) -> str:
-        return f"<function {self.name}>"
+        prefix = "async function" if self.is_async else "function"
+        return f"<{prefix} {self.name}>"
 
 
 class JavIterator:

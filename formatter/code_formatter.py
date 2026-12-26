@@ -186,6 +186,8 @@ def _is_block_opener(tokens: list[Token]) -> bool:
     first = tokens[0]
     if first.type in _BLOCK_OPENERS:
         return True
+    if first.type == TokenType.IDENTIFIER and first.value == "async" and len(tokens) >= 2 and tokens[1].type == TokenType.FUNCTION:
+        return True
     if first.type == TokenType.IDENTIFIER and first.value == "test" and len(tokens) >= 2 and tokens[1].type == TokenType.STRING:
         return True
     return False

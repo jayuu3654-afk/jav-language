@@ -20,6 +20,8 @@ class CodeObject:
     param_types: dict[str, str] = field(default_factory=dict)
     return_type: str | None = None
     is_function: bool = False
+    is_async: bool = False
+    local_names: list[str] = field(default_factory=list)
     source_lines: list[str] = field(default_factory=list)
 
     def __repr__(self) -> str:

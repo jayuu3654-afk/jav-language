@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from compiler.ast_nodes import (
+    AwaitExpr,
     BinaryExpr,
     CallExpr,
     DictEntry,
@@ -106,8 +107,11 @@ class Parser:
             return self._parse_while()
         elif tok.type == TokenType.FOR:
             return self._parse_for()
+        elif tok.type == TokenType.IDENTIFIER and tok.value == "async" and self._peek(1).type == TokenType.FUNCTION:
+            self._advance()  # Consume contextual 'async'
+            return self._parse_function(is_async=True)
         elif tok.type == TokenType.FUNCTION:
-            return self._parse_function()
+            return self._parse_function(is_async=False)
         elif tok.type == TokenType.RETURN:
             stmt = self._parse_return()
         elif tok.type == TokenType.STOP:
@@ -367,7 +371,7 @@ class Parser:
         self._expect_statement_end()
         return ForEachStmt(variable=var_tok.value, iterable=iterable, body=body, line=tok.line, column=tok.column)
 
-    def _parse_function(self) -> FunctionStmt:
+    def _parse_function(self, *, is_async: bool = False) -> FunctionStmt:
         tok = self._advance()  # Consume 'function'
         name_tok = self._expect(
             TokenType.IDENTIFIER,
@@ -420,6 +424,7 @@ class Parser:
             param_types=param_types or None,
             return_type=return_type,
             use_parens=use_parens,
+            is_async=is_async,
             line=tok.line,
             column=tok.column,
         )
@@ -755,6 +760,10 @@ class Parser:
             op_tok = self._previous()
             operand = self._parse_unary()
             return UnaryExpr(operator="-", operand=operand, line=op_tok.line, column=op_tok.column)
+        if self._match(TokenType.AWAIT):
+            await_tok = self._previous()
+            operand = self._parse_unary()
+            return AwaitExpr(operand=operand, line=await_tok.line, column=await_tok.column)
         return self._parse_power()
 
     def _parse_power(self) -> Expr:

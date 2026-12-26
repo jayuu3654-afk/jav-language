@@ -10,6 +10,7 @@ from typing import Any
 
 from compiler.errors import JavRuntimeError, JavTypeError, JavZeroDivisionError
 from compiler.runtime import JavModule, JavNativeFunction, is_number, jav_type_name
+from standard_library.concurrency_mod import build_concurrency_module
 from standard_library.files_mod import build_files_module
 from standard_library.http_mod import build_http_module
 from standard_library.json_mod import build_json_module
@@ -212,15 +213,23 @@ STDLIB_FACTORIES: dict[str, Any] = {
     "files": build_files_module,
     "json": build_json_module,
     "http": build_http_module,
+    "concurrency": build_concurrency_module,
 }
 
 
-def get_stdlib_module(name: str, *, sandbox_root: Path | None = None) -> JavModule | None:
+def get_stdlib_module(
+    name: str,
+    *,
+    sandbox_root: Path | None = None,
+    scheduler: Any = None,
+) -> JavModule | None:
     """Return a built-in standard library module by name, or None if unknown."""
     if name == "files":
         return build_files_module((sandbox_root or Path.cwd()).resolve())
     if name == "json":
         return build_json_module((sandbox_root or Path.cwd()).resolve())
+    if name == "concurrency":
+        return build_concurrency_module(scheduler)
     factory = STDLIB_FACTORIES.get(name)
     if factory is None:
         return None

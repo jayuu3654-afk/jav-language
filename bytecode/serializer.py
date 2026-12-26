@@ -26,7 +26,8 @@ from bytecode.verifier import BytecodeVerificationError, verify_code_object
 from compiler import __version__
 
 JBC_MAGIC = b"JAVB"
-JBC_FORMAT_VERSION = 1
+JBC_FORMAT_VERSION = 2
+SUPPORTED_JBC_VERSIONS = frozenset({1, 2})
 _HEADER_FMT = ">4sHI32sI"
 _HEADER_SIZE = struct.calcsize(_HEADER_FMT)
 _MAX_PAYLOAD_BYTES = 50 * 1024 * 1024  # 50 MB safety cap
@@ -101,6 +102,8 @@ def _encode_code(code: CodeObject) -> dict[str, Any]:
         "param_types": code.param_types,
         "return_type": code.return_type,
         "is_function": code.is_function,
+        "is_async": code.is_async,
+        "local_names": code.local_names,
         "source_lines": code.source_lines,
     }
 
@@ -141,6 +144,8 @@ def _decode_code(raw: Any) -> CodeObject:
         param_types=raw["param_types"],
         return_type=raw.get("return_type"),
         is_function=bool(raw["is_function"]),
+        is_async=bool(raw.get("is_async", False)),
+        local_names=list(raw.get("local_names", [])),
         source_lines=list(raw.get("source_lines", [])),
     )
 
@@ -175,9 +180,9 @@ def deserialize_bytes(data: bytes, *, source_name: str = "<bytes>") -> CodeObjec
             filename=source_name,
             suggestion="Only files compiled with 'jav compile' (.jbc) can be loaded.",
         )
-    if version != JBC_FORMAT_VERSION:
+    if version not in SUPPORTED_JBC_VERSIONS:
         raise BytecodeVerificationError(
-            f"Incompatible bytecode format version {version} in '{source_name}' (supported: {JBC_FORMAT_VERSION}).",
+            f"Incompatible bytecode format version {version} in '{source_name}' (supported: {sorted(SUPPORTED_JBC_VERSIONS)}).",
             filename=source_name,
             suggestion="Recompile the .jav source file with this version of JAV.",
         )

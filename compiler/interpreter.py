@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from compiler.ast_nodes import (
+    AwaitExpr,
     BinaryExpr,
     CallExpr,
     DictExpr,
@@ -654,6 +655,14 @@ class Interpreter:
                     validate_dict_key(key)
                     result[key] = self._eval_expr(entry.value)
                 return result
+
+            if isinstance(expr, AwaitExpr):
+                val = self._eval_expr(expr.operand)
+                if type(val).__name__ == "JavTask":
+                    return val.future.result()
+                if type(val).__name__ == "JavFuture":
+                    return val.result()
+                return val
 
             if isinstance(expr, UnaryExpr):
                 operand = self._eval_expr(expr.operand)

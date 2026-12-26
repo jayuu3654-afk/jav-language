@@ -32,11 +32,16 @@ def disassemble(code: CodeObject, *, indent: str = "") -> str:
         op_name = instr.opcode.name
         operand_text = ""
         if instr.operand is not None:
-            if instr.opcode in (OpCode.LOAD_CONST, OpCode.MAKE_FUNCTION) and isinstance(instr.operand, int):
+            if instr.opcode in (OpCode.LOAD_CONST, OpCode.MAKE_FUNCTION, OpCode.MAKE_ASYNC_FUNCTION) and isinstance(instr.operand, int):
                 if 0 <= instr.operand < len(code.constants):
                     c = code.constants[instr.operand]
                     hint = f"<code {c.name}>" if isinstance(c, CodeObject) else repr(c)
                     operand_text = f" {instr.operand} ({hint})"
+                else:
+                    operand_text = f" {instr.operand}"
+            elif instr.opcode in (OpCode.LOAD_FAST, OpCode.STORE_FAST) and isinstance(instr.operand, int):
+                if 0 <= instr.operand < len(code.local_names):
+                    operand_text = f" {instr.operand} ({code.local_names[instr.operand]})"
                 else:
                     operand_text = f" {instr.operand}"
             else:

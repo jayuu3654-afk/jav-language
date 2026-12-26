@@ -31,10 +31,12 @@ Usage:
   python jav.py run <file.jav>               Run a JAV program (interpreter default)
   python jav.py run <file.jav> --engine vm   Run using the JAV Bytecode VM
   python jav.py run <file.jbc>               Verify and execute compiled bytecode
-  python jav.py compile <file.jav> [--output <out.jbc>]
+  python jav.py compile <file.jav> [--output <out.jbc>] [--optimize]
                                              Compile JAV source to .jbc bytecode
   python jav.py disassemble <file.jbc|.jav>  Disassemble bytecode instructions
   python jav.py verify <file.jbc>            Verify a .jbc bytecode file
+  python jav.py memory [--stats|--objects|--gc|--limits]
+                                             Inspect logical JAV heap and GC
   python jav.py check <file.jav>             Check syntax without running
   python jav.py tokens <file.jav>            Print tokens produced by the lexer
   python jav.py ast <file.jav>               Print the parsed AST
@@ -54,6 +56,7 @@ Usage:
 Options:
   --debug                                    Show full Python traceback on errors
   --engine <interpreter|vm>                  Select execution engine for `run`
+  --optimize                                 Enable constant folding & peephole optimizer
   --sandbox <dir>                            Restrict file I/O to a specific folder
   --registry <dir>                           Local registry folder for package commands
 """
@@ -116,6 +119,7 @@ def run_file(
     debug: bool = False,
     sandbox_dir: str | None = None,
     engine: str = "interpreter",
+    optimize: bool = False,
 ) -> int:
     """Execute a `.jav` source file (interpreter or VM) or `.jbc` bytecode file."""
     try:
@@ -157,7 +161,7 @@ def run_file(
         _, source = _read_source_file(file_path)
         if engine == "vm":
             vm = VirtualMachine(search_paths=[resolved_script.parent], sandbox_root=sandbox_root)
-            vm.run_source(source, filename=str(path))
+            vm.run_source(source, filename=str(path), optimize=optimize)
             return 0
 
         interpreter = Interpreter(
@@ -177,8 +181,8 @@ def run_file(
         return 1
 
 
-def cmd_compile(args: list[str], *, debug: bool = False) -> int:
-    """Handle `jav compile <file.jav> [--output <out.jbc>]`."""
+def cmd_compile(args: list[str], *, debug: bool = False, optimize: bool = False) -> int:
+    """Handle `jav compile <file.jav> [--output <out.jbc>] [--optimize]`."""
     try:
         output_arg, rest = _extract_flag_value(args, "--output")
         if output_arg is None:
@@ -191,13 +195,59 @@ def cmd_compile(args: list[str], *, debug: bool = False) -> int:
             return 1
         src_path, _ = _read_source_file(rest[0])
         out_path = Path(output_arg) if output_arg else src_path.with_suffix(".jbc")
-        code = compile_file(src_path)
+        code = compile_file(src_path, optimize=optimize)
         dump_jbc(code, out_path)
-        print(f"Compiled {src_path} -> {out_path} ({len(code.instructions)} instructions)")
+        opt_note = " (optimized)" if optimize else ""
+        print(f"Compiled {src_path} -> {out_path} ({len(code.instructions)} instructions{opt_note})")
         return 0
     except JavError as err:
         _print_error(err, debug=debug)
         return 1
+
+
+def cmd_memory(args: list[str]) -> int:
+    """Handle `jav memory [--stats|--objects|--gc|--limits]`."""
+    vm = VirtualMachine()
+    show_stats = "--stats" in args or not args
+    show_objects = "--objects" in args
+    run_gc = "--gc" in args
+    show_limits = "--limits" in args
+
+    if show_limits:
+        limits = vm.heap.limits.as_dict()
+        print("JAV Logical Heap Limits (excludes host Python process memory):")
+        for k, v in limits.items():
+            print(f"  {k:<22} {v}")
+
+    if run_gc:
+        vm.run_source(
+            "set a to [1, 2, 3]\nset b to {self: a}\nappend with a, b\nset a to nothing\nset b to nothing\n",
+            filename="<memory-check>",
+        )
+        before = vm.memory_stats()
+        collected = vm.collect_garbage()
+        after = vm.memory_stats()
+        print(
+            f"GC cycle complete: collected {collected} object(s) "
+            f"(live: {before.live_objects} -> {after.live_objects}, "
+            f"bytes: {before.live_bytes} -> {after.live_bytes}, "
+            f"time: {vm.gc.last_duration_ms:.3f} ms)"
+        )
+
+    if show_objects:
+        stats = vm.memory_stats()
+        print("JAV Logical Heap Objects by Category:")
+        if not stats.category_counts:
+            print("  (no managed objects allocated)")
+        else:
+            for cat, count in sorted(stats.category_counts.items()):
+                print(f"  {cat:<14} {count}")
+
+    if show_stats:
+        print(vm.memory_stats().format_report())
+        print(f"  Host Python version: {sys.version.split()[0]} (process RSS not managed by JAV heap)")
+
+    return 0
 
 
 def cmd_disassemble(args: list[str], *, debug: bool = False) -> int:
@@ -481,6 +531,10 @@ def main(argv: list[str] | None = None) -> int:
     if "--debug" in args:
         debug = True
         args.remove("--debug")
+    optimize = False
+    if "--optimize" in args:
+        optimize = True
+        args.remove("--optimize")
 
     try:
         sandbox_dir, args = _extract_flag_value(args, "--sandbox")
@@ -517,10 +571,13 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 1
-        return run_file(rest[0], debug=debug, sandbox_dir=sandbox_dir, engine=engine)
+        return run_file(rest[0], debug=debug, sandbox_dir=sandbox_dir, engine=engine, optimize=optimize)
 
     if command == "compile":
-        return cmd_compile(rest, debug=debug)
+        return cmd_compile(rest, debug=debug, optimize=optimize)
+
+    if command == "memory":
+        return cmd_memory(rest)
 
     if command == "disassemble":
         return cmd_disassemble(rest, debug=debug)

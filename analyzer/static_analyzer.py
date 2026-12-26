@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from compiler.ast_nodes import (
+    AwaitExpr,
     BinaryExpr,
     CallExpr,
     DictExpr,
@@ -579,6 +580,10 @@ class StaticAnalyzer:
                     self._check_expr(entry.key)
                 self._check_expr(entry.value)
             return "dict"
+
+        if isinstance(expr, AwaitExpr):
+            self._check_expr(expr.operand)
+            return None
 
         if isinstance(expr, UnaryExpr):
             op_type = self._check_expr(expr.operand)

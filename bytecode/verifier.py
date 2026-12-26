@@ -56,8 +56,8 @@ def _check_operand(code: CodeObject, ip: int, op: OpCode, operand: object) -> No
                 code,
                 ip,
             )
-        if op == OpCode.MAKE_FUNCTION and not isinstance(code.constants[operand], CodeObject):
-            _fail(f"Instruction {ip} (MAKE_FUNCTION): constant[{operand}] is not a CodeObject.", code, ip)
+        if op in (OpCode.MAKE_FUNCTION, OpCode.MAKE_ASYNC_FUNCTION) and not isinstance(code.constants[operand], CodeObject):
+            _fail(f"Instruction {ip} ({op.name}): constant[{operand}] is not a CodeObject.", code, ip)
         return
 
     if op in JUMP_OPCODES:
@@ -66,6 +66,17 @@ def _check_operand(code: CodeObject, ip: int, op: OpCode, operand: object) -> No
         if not (0 <= operand < len(code.instructions)):
             _fail(
                 f"Instruction {ip} ({op.name}): jump target {operand} out of bounds (0..{len(code.instructions) - 1}).",
+                code,
+                ip,
+            )
+        return
+
+    if op in (OpCode.LOAD_FAST, OpCode.STORE_FAST):
+        if not isinstance(operand, int) or isinstance(operand, bool):
+            _fail(f"Instruction {ip} ({op.name}): local slot index must be an integer.", code, ip)
+        if not (0 <= operand < len(code.local_names)):
+            _fail(
+                f"Instruction {ip} ({op.name}): local slot {operand} out of range (0..{len(code.local_names) - 1}).",
                 code,
                 ip,
             )
@@ -119,13 +130,13 @@ def _stack_effect(op: OpCode, operand: object) -> tuple[int, int]:
     """Return `(pops, pushes)` for an instruction (excluding special control-flow)."""
     if op in (OpCode.NOP, OpCode.HALT, OpCode.CHECK_REPEAT_COUNT, OpCode.SETUP_TRY, OpCode.POP_TRY, OpCode.IMPORT_MODULE):
         return (1, 1) if op == OpCode.CHECK_REPEAT_COUNT else (0, 0)
-    if op in (OpCode.LOAD_CONST, OpCode.LOAD_NAME, OpCode.MAKE_FUNCTION):
+    if op in (OpCode.LOAD_CONST, OpCode.LOAD_NAME, OpCode.LOAD_FAST, OpCode.MAKE_FUNCTION, OpCode.MAKE_ASYNC_FUNCTION):
         return 0, 1
-    if op in (OpCode.POP_TOP, OpCode.STORE_NAME, OpCode.DEFINE_TYPED, OpCode.RAISE_ERROR, OpCode.RETURN_VALUE):
+    if op in (OpCode.POP_TOP, OpCode.STORE_NAME, OpCode.STORE_FAST, OpCode.DEFINE_TYPED, OpCode.RAISE_ERROR, OpCode.RETURN_VALUE):
         return 1, 0
     if op == OpCode.DUP_TOP:
         return 1, 2
-    if op in (OpCode.TO_BOOL, OpCode.UNARY_NEG, OpCode.UNARY_NOT, OpCode.GET_ATTR, OpCode.MAKE_ITER, OpCode.CALL_IF_ZERO_ARG):
+    if op in (OpCode.TO_BOOL, OpCode.UNARY_NEG, OpCode.UNARY_NOT, OpCode.GET_ATTR, OpCode.MAKE_ITER, OpCode.CALL_IF_ZERO_ARG, OpCode.AWAIT_VALUE):
         return 1, 1
     if op in (
         OpCode.BINARY_ADD,

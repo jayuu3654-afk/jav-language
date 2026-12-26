@@ -2,21 +2,26 @@
 
 **JAV** is a simple, readable, beginner-friendly general-purpose programming language built from scratch in Python (no `eval()` or `exec()`, zero runtime dependencies).
 
-Current version: **`v0.4.0`** — includes both the reference **tree-walking interpreter** and an independent **bytecode compiler, verifier, `.jbc` serializer, disassembler, and stack-based Virtual Machine**.
+Current version: **`v0.5.0`** — features the reference **tree-walking interpreter**, **bytecode compiler & optimized VM (`JBC v2`, v1-compatible)**, **logical heap & mark-and-sweep GC**, **cooperative `async`/`await` with channels & sync primitives**, plus full developer tooling.
 
 See [CHANGELOG.md](CHANGELOG.md), [JAV_LANGUAGE_SPECIFICATION.md](JAV_LANGUAGE_SPECIFICATION.md), [JAV_LONG_TERM_ARCHITECTURE.md](JAV_LONG_TERM_ARCHITECTURE.md), and [docs/index.md](docs/index.md).
 
 ## Quick Start
 
 ```bash
-# Run with default reference interpreter
+# Run with default reference interpreter or optimized Bytecode VM
 python3 jav.py run examples/hello.jav
+python3 jav.py run examples/hello.jav --engine vm --optimize
 
-# Run on the new JAV Bytecode VM
-python3 jav.py run examples/hello.jav --engine vm
+# Async/await & cooperative concurrency (VM)
+python3 jav.py run examples/async_demo.jav --engine vm
+python3 jav.py run examples/concurrency_demo.jav --engine vm
+
+# Memory & GC diagnostics
+python3 jav.py memory --stats --objects --gc --limits
 
 # Compile to verified .jbc bytecode, inspect, verify, and execute
-python3 jav.py compile examples/hello.jav --output hello.jbc
+python3 jav.py compile examples/hello.jav --output hello.jbc --optimize
 python3 jav.py verify hello.jbc
 python3 jav.py disassemble hello.jbc
 python3 jav.py run hello.jbc

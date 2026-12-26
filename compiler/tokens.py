@@ -33,6 +33,7 @@ class TokenType(Enum):
     FUNCTION = auto()
     WITH = auto()
     RETURN = auto()
+    AWAIT = auto()
     CALL = auto()
     STOP = auto()
     SKIP = auto()
@@ -99,6 +100,7 @@ KEYWORDS: dict[str, TokenType] = {
     "function": TokenType.FUNCTION,
     "with": TokenType.WITH,
     "return": TokenType.RETURN,
+    "await": TokenType.AWAIT,
     "call": TokenType.CALL,
     "stop": TokenType.STOP,
     "skip": TokenType.SKIP,

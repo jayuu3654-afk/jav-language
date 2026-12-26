@@ -2,6 +2,32 @@
 
 All notable changes to the JAV programming language are documented here.
 
+## [0.5.0] - 2026-12-26
+
+### Added
+- **Logical Object Model & Memory Manager (`memory/`)**:
+  - Clear separation between unboxed primitives and heap-managed objects (`ObjectKind`).
+  - `JavHeap`, `JavAllocator`, `MemoryLimits`, `MemoryStats`, `RootSet`, `ManagedInstance`.
+  - Safe double-free detection, emergency GC retry, and `ResourceHandle`/`ResourceRegistry` explicit cleanup.
+- **Mark-and-Sweep Garbage Collector (`jav_gc/`)**:
+  - Iterative BFS mark-and-sweep collector (`MarkSweepGC`) handling cyclic graphs, closures, fast local slots, cached modules, and scheduler tasks.
+  - Named `jav_gc/` to avoid shadowing Python's built-in `gc` module.
+- **Cooperative Async/Await & Concurrency (`concurrency/` + `standard_library/concurrency_mod.py`)**:
+  - Contextual `async function` and `await` expressions.
+  - `JavTask`, `JavFuture`, `CancellationToken`, `CooperativeScheduler` (timers, round-robin interleaving, deadlock detection), `JavChannel`, `JavMutex`, `JavSemaphore`, and non-blocking async HTTP futures.
+  - `NativeThreadBackend` abstract interface for future native OS threading.
+- **VM Optimizations & `JBC v2` (Backward-Compatible with `JBC v1`)**:
+  - Indexed local variable slots (`LOAD_FAST`, `STORE_FAST`) for leaf functions.
+  - Safe bytecode optimizer (`bytecode/optimizer.py`): constant folding, `NOP`/dead-const removal, jump threading.
+  - Flattened inner VM dispatch loop with inline integer fast paths.
+  - `JBC v2` opcodes (`LOAD_FAST`, `STORE_FAST`, `MAKE_ASYNC_FUNCTION`, `AWAIT_VALUE`); serializer loads both `v1` and `v2`.
+- **CLI Commands**: `memory [--stats|--objects|--gc|--limits]` and `--optimize` flag on `compile` and `run --engine vm`.
+- **Docs & Examples**: `docs/memory-gc.md`, `docs/concurrency.md`, `examples/async_demo.jav`, `examples/concurrency_demo.jav`.
+- **New Error Types**: `JavMemoryError`, `JavResourceError`, `JavCancelledError`.
+
+### Changed
+- Bumped version to `0.5.0`.
+
 ## [0.4.0] - 2026-12-26
 
 ### Added

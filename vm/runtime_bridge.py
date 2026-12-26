@@ -34,8 +34,8 @@ class RuntimeBridge:
     def create_builtins(self) -> dict[str, JavNativeFunction]:
         return create_builtins(self.input_fn)
 
-    def get_stdlib(self, name: str) -> JavModule | None:
-        return get_stdlib_module(name, sandbox_root=self.sandbox_root)
+    def get_stdlib(self, name: str, *, scheduler: Any = None) -> JavModule | None:
+        return get_stdlib_module(name, sandbox_root=self.sandbox_root, scheduler=scheduler)
 
     @property
     def builtin_names(self) -> set[str]:

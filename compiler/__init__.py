@@ -1,19 +1,22 @@
 """Core JAV compiler and interpreter package."""
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 from compiler.errors import (
     JavAssertionError,
+    JavCancelledError,
     JavDataError,
     JavError,
     JavFileError,
     JavImportError,
     JavIndexError,
     JavLexError,
+    JavMemoryError,
     JavNameError,
     JavNetworkError,
     JavPackageError,
     JavParseError,
+    JavResourceError,
     JavRuntimeError,
     JavSecurityError,
     JavTypeError,
@@ -37,4 +40,7 @@ __all__ = [
     "JavNetworkError",
     "JavAssertionError",
     "JavPackageError",
+    "JavMemoryError",
+    "JavResourceError",
+    "JavCancelledError",
 ]

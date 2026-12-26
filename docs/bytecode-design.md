@@ -14,7 +14,7 @@ The JAV Bytecode format (`JBC`) is a portable, stack-based instruction set decou
 | Offset | Size | Field | Description |
 |---|---|---|---|
 | `0` | 4 bytes | Magic | ASCII `JAVB` (`0x4A 0x41 0x56 0x42`) |
-| `4` | 2 bytes | Format Version | Unsigned big-endian `uint16` (currently `1`) |
+| `4` | 2 bytes | Format Version | Unsigned big-endian `uint16` (writes `2`; loader accepts both `1` and `2`) |
 | `6` | 4 bytes | Flags | Reserved `uint32` (`0`) |
 | `10` | 32 bytes | SHA-256 Digest | Integrity checksum over the raw payload bytes |
 | `42` | 4 bytes | Payload Length | Unsigned big-endian `uint32` |
@@ -27,12 +27,12 @@ No Python `pickle` or dynamic code execution is ever used. Every loaded `.jbc` f
 | Group | Opcodes |
 |---|---|
 | Stack & Constants | `NOP`, `LOAD_CONST`, `POP_TOP`, `DUP_TOP`, `TO_BOOL` |
-| Variables & Types | `LOAD_NAME`, `STORE_NAME`, `DEFINE_TYPED` |
+| Variables & Types | `LOAD_NAME`, `STORE_NAME`, `DEFINE_TYPED`, `LOAD_FAST`, `STORE_FAST` |
 | Arithmetic & Unary | `BINARY_ADD`, `BINARY_SUB`, `BINARY_MUL`, `BINARY_DIV`, `BINARY_MOD`, `BINARY_POW`, `UNARY_NEG`, `UNARY_NOT` |
 | Comparisons | `COMPARE_EQ`, `COMPARE_NEQ`, `COMPARE_LT`, `COMPARE_LTE`, `COMPARE_GT`, `COMPARE_GTE`, `CONTAINS`, `IN_CONTAINER`, `NOT_IN_CONTAINER` |
 | Control Flow | `JUMP`, `POP_JUMP_IF_FALSE`, `POP_JUMP_IF_TRUE` |
 | Collections & Fields | `BUILD_LIST`, `BUILD_DICT`, `GET_INDEX`, `SET_INDEX`, `GET_ATTR`, `SET_ATTR` |
-| Functions | `MAKE_FUNCTION`, `CALL_FUNCTION`, `CALL_IF_ZERO_ARG`, `RETURN_VALUE` |
+| Functions | `MAKE_FUNCTION`, `CALL_FUNCTION`, `CALL_IF_ZERO_ARG`, `RETURN_VALUE`, `MAKE_ASYNC_FUNCTION`, `AWAIT_VALUE` |
 | Iteration | `MAKE_ITER`, `FOR_ITER`, `CHECK_REPEAT_COUNT` |
 | Runtime & Tooling | `SHOW`, `SETUP_TRY`, `POP_TRY`, `RAISE_ERROR`, `IMPORT_MODULE`, `EXPECT_ASSERT`, `HALT` |
 
