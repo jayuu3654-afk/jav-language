@@ -63,6 +63,9 @@ class _FnSig:
     return_type: IRType
     stmt: FunctionStmt
     filename: str
+    is_async: bool = False
+    async_result_type: IRType = IRType.NONE
+    async_result_dict_fields: dict[str, IRType] | None = None
 
 
 @dataclass
@@ -93,6 +96,12 @@ class ASTLowerer:
         self._slot_list_elem_type: dict[int, IRType] = {}
         self._slot_task_result_type: dict[int, IRType] = {}
         self._slot_task_dict_fields: dict[int, dict[str, IRType]] = {}
+        self._var_task_result_type: dict[str, IRType] = {}
+        self._var_task_dict_fields: dict[str, dict[str, IRType]] = {}
+        self._async_task_slot: IRSlot | None = None
+        self._async_ret_type: IRType = IRType.NONE
+        self._async_resume_states: list[tuple[int, str]] = []
+        self._async_pending_locals: dict[str, tuple[int, IRSlot]] = {}
         self._closure_sigs: dict[str, tuple[list[IRType], IRType]] = {}
         self._fn_return_closure_sig: dict[str, tuple[list[IRType], IRType]] = {}
         self._cell_vars: dict[str, tuple[IRSlot, IRType]] = {}  # var_name -> (cell_slot, inner_type)
@@ -144,9 +153,6 @@ class ASTLowerer:
 
             for stmt in unit.program.statements:
                 if isinstance(stmt, FunctionStmt):
-                    if stmt.is_async:
-                        self.filename = str(unit.path) if unit.path else self.filename
-                        self._unsupported("async functions", stmt.line, stmt.column)
                     if stmt.name in seen_names:
                         raise JavNativeCompileError(
                             f"Duplicate function declaration '{stmt.name}' in module '{unit.logical_name}'.",
@@ -199,7 +205,14 @@ class ASTLowerer:
             self._stdlib_imports = dict(unit.stdlib_imports)
             for fn_stmt, ir_name in unit_fn_stmts[uid]:
                 sig = self._fn_sigs[ir_name]
-                if fn_stmt.return_type is None:
+                if fn_stmt.is_async:
+                    sig.is_async = True
+                    res_t = map_annotation_to_ir(fn_stmt.return_type) if fn_stmt.return_type else None
+                    if res_t is None:
+                        res_t = self._infer_return_type(fn_stmt, sig)
+                    sig.async_result_type = res_t
+                    sig.return_type = IRType.TASK
+                elif fn_stmt.return_type is None:
                     sig.return_type = self._infer_return_type(fn_stmt, sig)
 
         # Pass 2: lower dependency functions and optional dependency init functions
@@ -297,6 +310,11 @@ class ASTLowerer:
         self._slot_list_elem_type = {}
         self._slot_task_result_type = {}
         self._slot_task_dict_fields = {}
+        self._var_task_result_type = {}
+        self._var_task_dict_fields = {}
+        self._async_task_slot = None
+        self._async_ret_type = IRType.NONE
+        self._async_resume_states = []
         self._closure_sigs = {}
         self._cell_vars = {}
         self._exc_targets = []
@@ -529,6 +547,9 @@ class ASTLowerer:
     # ------------------------------------------------------------------
 
     def _lower_function(self, fn_stmt: FunctionStmt, sig: _FnSig) -> None:
+        if sig.is_async:
+            self._lower_async_function(fn_stmt, sig)
+            return
         fn = IRFunction(
             name=sig.ir_name,
             return_type=sig.return_type,
@@ -561,6 +582,271 @@ class ASTLowerer:
                 ret_slot = self._emit_default_ret_val(sig.return_type, fn_stmt.line, fn_stmt.column)
                 self._emit(IRInstr(op=IROp.RET, args=(ret_slot.index,), ir_type=sig.return_type, line=fn_stmt.line, column=fn_stmt.column))
             self._cur_fn_exc_blk = None
+
+    def _collect_local_var_names(self, stmts: list[Statement], initial: list[str]) -> list[str]:
+        names: list[str] = list(initial)
+        seen = set(names)
+
+        def _add(n: str) -> None:
+            if n not in seen:
+                seen.add(n)
+                names.append(n)
+
+        def _walk(body: list[Statement]) -> None:
+            for s in body:
+                if isinstance(s, SetStmt) and isinstance(s.target, Identifier):
+                    _add(s.target.name)
+                elif isinstance(s, ForEachStmt):
+                    _add(s.variable)
+                    _walk(s.body)
+                elif isinstance(s, IfStmt):
+                    _walk(s.then_body)
+                    for eb in s.elif_branches:
+                        _walk(eb.body)
+                    if s.else_body:
+                        _walk(s.else_body)
+                elif isinstance(s, (RepeatStmt, WhileStmt)):
+                    _walk(s.body)
+                elif isinstance(s, TryStmt):
+                    _walk(s.try_body)
+                    if s.error_name:
+                        _add(s.error_name)
+                    _walk(s.catch_body)
+
+        _walk(stmts)
+        return names
+
+    def _lower_async_function(self, fn_stmt: FunctionStmt, sig: _FnSig) -> None:
+        """Lower a parameterized `async function` into a cooperative state machine.
+
+        Produces:
+        1. Step fn `__jav_async_step_<ir_name>(task) -> i64` (0=yield, 1=done),
+           storing all parameters & locals in GC-tracked `JavCell` slots inside
+           `task->frame` so state survives `await` suspension cleanly with zero
+           stack switching, zero blocking, and full ASan/LSan safety.
+        2. Launcher `<ir_name>(params...) -> task`, creating the frame, boxing
+           arguments into cells, and calling `jav_rt_async_task_new`.
+        """
+        step_name = f"__jav_async_step_{sig.ir_name}"
+        all_names = self._collect_local_var_names(fn_stmt.body, list(sig.params))
+        param_idx_map = {p: i for i, p in enumerate(sig.params)}
+        env_len = len(all_names)
+
+        # Pre-infer cell inner types for parameters; locals default to NONE and update on SetStmt
+        cell_types: dict[str, IRType] = {}
+        for pname, ptype in zip(sig.params, sig.param_types):
+            cell_types[pname] = ptype
+
+        # 1. Step function
+        step_fn = IRFunction(
+            name=step_name,
+            return_type=IRType.I64,
+            filename=sig.filename,
+            line=fn_stmt.line,
+        )
+        self.ir_module.functions.append(step_fn)
+        self._cur_fn = step_fn
+        entry_blk = step_fn.new_block("entry")
+        self._cur_blk = entry_blk
+        self._reset_fn_state()
+
+        task_param = step_fn.new_slot("__task", IRType.TASK)
+        step_fn.params.append(task_param)
+        self._async_task_slot = task_param
+        self._async_ret_type = sig.async_result_type
+        self._async_resume_states = []
+
+        state_slot = step_fn.new_slot("__state", IRType.I64)
+        self._emit(
+            IRInstr(
+                op=IROp.TASK_STATE_GET,
+                dst=state_slot.index,
+                args=(task_param.index,),
+                arg_types=(IRType.TASK,),
+                ir_type=IRType.I64,
+                line=fn_stmt.line,
+                column=fn_stmt.column,
+            )
+        )
+        frame_slot = step_fn.new_slot("__frame", IRType.CLOSURE)
+        self._emit(
+            IRInstr(
+                op=IROp.TASK_FRAME_GET,
+                dst=frame_slot.index,
+                args=(task_param.index,),
+                arg_types=(IRType.TASK,),
+                ir_type=IRType.CLOSURE,
+                line=fn_stmt.line,
+                column=fn_stmt.column,
+            )
+        )
+        for idx, vname in enumerate(all_names):
+            cslot = step_fn.new_slot(f"__cell_{vname}", IRType.CELL)
+            self._emit(
+                IRInstr(
+                    op=IROp.CLOSURE_GET_ENV,
+                    dst=cslot.index,
+                    args=(frame_slot.index,),
+                    arg_types=(IRType.CLOSURE,),
+                    extra=idx,
+                    ir_type=IRType.CELL,
+                    line=fn_stmt.line,
+                    column=fn_stmt.column,
+                )
+            )
+            self._cell_vars[vname] = (cslot, cell_types.get(vname, IRType.NONE))
+
+        # Entry jumps into `dispatch` (filled after body lowering knows all resume labels)
+        dispatch_blk = step_fn.new_block("async_dispatch")
+        body_start_blk = step_fn.new_block("async_state_0")
+        self._emit(IRInstr(op=IROp.JUMP, extra=dispatch_blk.label, line=fn_stmt.line, column=fn_stmt.column))
+
+        # Lower body starting at state 0
+        self._cur_blk = body_start_blk
+        for stmt in fn_stmt.body:
+            if self._cur_blk.is_terminated:
+                break
+            self._lower_stmt(stmt)
+
+        if not self._cur_blk.is_terminated:
+            def_ret = self._emit_default_ret_val(sig.async_result_type, fn_stmt.line, fn_stmt.column)
+            self._emit(
+                IRInstr(
+                    op=IROp.TASK_COMPLETE,
+                    args=(task_param.index, def_ret.index),
+                    arg_types=(IRType.TASK, def_ret.ir_type),
+                    line=fn_stmt.line,
+                    column=fn_stmt.column,
+                )
+            )
+            one = self._emit_const(IRType.I64, 1, line=fn_stmt.line, col=fn_stmt.column)
+            self._emit(IRInstr(op=IROp.RET, args=(one.index,), ir_type=IRType.I64, line=fn_stmt.line, column=fn_stmt.column))
+
+        # Exception exit block fails the task cleanly instead of crashing the process
+        if self._cur_fn_exc_blk is not None:
+            self._cur_blk = self._cur_fn_exc_blk
+            if not self._cur_blk.is_terminated:
+                self._emit(
+                    IRInstr(
+                        op=IROp.TASK_FAIL_EXC,
+                        args=(task_param.index,),
+                        arg_types=(IRType.TASK,),
+                        line=fn_stmt.line,
+                        column=fn_stmt.column,
+                    )
+                )
+                one = self._emit_const(IRType.I64, 1, line=fn_stmt.line, col=fn_stmt.column)
+                self._emit(IRInstr(op=IROp.RET, args=(one.index,), ir_type=IRType.I64, line=fn_stmt.line, column=fn_stmt.column))
+            self._cur_fn_exc_blk = None
+
+        # Patch `dispatch_blk`: state 0 -> body_start_blk, state k -> resume_k
+        resume_list = list(self._async_resume_states)
+        self._cur_blk = dispatch_blk
+        cases: list[tuple[int, str]] = [(0, body_start_blk.label), *resume_list]
+        for idx, (st_val, lbl) in enumerate(cases):
+            st_const = self._emit_const(IRType.I64, st_val, line=fn_stmt.line, col=fn_stmt.column)
+            cmp_s = step_fn.new_slot("__st_cmp", IRType.BOOL)
+            self._emit(
+                IRInstr(
+                    op=IROp.CMP_I64,
+                    dst=cmp_s.index,
+                    args=(state_slot.index, st_const.index),
+                    extra="==",
+                    ir_type=IRType.BOOL,
+                    line=fn_stmt.line,
+                    column=fn_stmt.column,
+                )
+            )
+            if idx + 1 < len(cases):
+                nxt_blk = step_fn.new_block(f"async_disp_{idx + 1}")
+                self._emit(IRInstr(op=IROp.BRANCH, args=(cmp_s.index,), extra=(lbl, nxt_blk.label), line=fn_stmt.line, column=fn_stmt.column))
+                self._cur_blk = nxt_blk
+            else:
+                done_blk = step_fn.new_block("async_disp_done")
+                self._emit(IRInstr(op=IROp.BRANCH, args=(cmp_s.index,), extra=(lbl, done_blk.label), line=fn_stmt.line, column=fn_stmt.column))
+                self._cur_blk = done_blk
+                one = self._emit_const(IRType.I64, 1, line=fn_stmt.line, col=fn_stmt.column)
+                self._emit(IRInstr(op=IROp.RET, args=(one.index,), ir_type=IRType.I64, line=fn_stmt.line, column=fn_stmt.column))
+
+        # Capture inferred return dict fields for callers of `async function`
+        if sig.async_result_type == IRType.DICT:
+            for s_node in fn_stmt.body:
+                if isinstance(s_node, ReturnStmt) and isinstance(s_node.value, Identifier):
+                    if s_node.value.name in self._dict_field_types:
+                        sig.async_result_dict_fields = dict(self._dict_field_types[s_node.value.name])
+                        break
+
+        # 2. Launcher function `<ir_name>(params...) -> task`
+        launch_fn = IRFunction(
+            name=sig.ir_name,
+            return_type=IRType.TASK,
+            filename=sig.filename,
+            line=fn_stmt.line,
+        )
+        self.ir_module.functions.append(launch_fn)
+        self._cur_fn = launch_fn
+        self._cur_blk = launch_fn.new_block("entry")
+        self._reset_fn_state()
+
+        p_slots: list[IRSlot] = []
+        for pname, ptype in zip(sig.params, sig.param_types):
+            ps = launch_fn.new_slot(pname, ptype)
+            launch_fn.params.append(ps)
+            p_slots.append(ps)
+
+        frame_new = launch_fn.new_slot("__async_frame", IRType.CLOSURE)
+        self._emit(
+            IRInstr(
+                op=IROp.CLOSURE_NEW,
+                dst=frame_new.index,
+                extra=(step_name, env_len),
+                ir_type=IRType.CLOSURE,
+                line=fn_stmt.line,
+                column=fn_stmt.column,
+            )
+        )
+        for idx, vname in enumerate(all_names):
+            c_new = launch_fn.new_slot(f"__init_cell_{vname}", IRType.CELL)
+            if vname in param_idx_map:
+                init_val = p_slots[param_idx_map[vname]]
+            else:
+                init_val = self._emit_const(IRType.NONE, None, line=fn_stmt.line, col=fn_stmt.column)
+            self._emit(
+                IRInstr(
+                    op=IROp.CELL_NEW,
+                    dst=c_new.index,
+                    args=(init_val.index,),
+                    arg_types=(init_val.ir_type,),
+                    ir_type=IRType.CELL,
+                    line=fn_stmt.line,
+                    column=fn_stmt.column,
+                )
+            )
+            self._emit(
+                IRInstr(
+                    op=IROp.CLOSURE_SET_ENV,
+                    args=(frame_new.index, c_new.index),
+                    arg_types=(IRType.CLOSURE, IRType.CELL),
+                    extra=idx,
+                    line=fn_stmt.line,
+                    column=fn_stmt.column,
+                )
+            )
+
+        task_out = launch_fn.new_slot("__async_task", IRType.TASK)
+        self._emit(
+            IRInstr(
+                op=IROp.ASYNC_TASK_NEW,
+                dst=task_out.index,
+                args=(frame_new.index,),
+                arg_types=(IRType.CLOSURE,),
+                extra=step_name,
+                ir_type=IRType.TASK,
+                line=fn_stmt.line,
+                column=fn_stmt.column,
+            )
+        )
+        self._emit(IRInstr(op=IROp.RET, args=(task_out.index,), ir_type=IRType.TASK, line=fn_stmt.line, column=fn_stmt.column))
 
     def _emit_default_ret_val(self, ret_type: IRType, line: int, col: int) -> IRSlot:
         if ret_type == IRType.F64:
@@ -623,11 +909,17 @@ class ASTLowerer:
                                 column=col,
                                 suggestion="Fix the assigned value type (JAV does not silently coerce annotated variables).",
                             )
-                # Mutate shared closure cell when variable is captured!
+                # Mutate shared closure cell when variable is captured (or async frame cell)!
                 if name in self._cell_vars:
                     cell_slot, inner_t = self._cell_vars[name]
-                    if inner_t == IRType.F64 and val_slot.ir_type == IRType.I64:
+                    if self._async_task_slot is not None and inner_t == IRType.NONE:
+                        # First assignment to an async-frame local specializes its tracked IR type
+                        inner_t = val_slot.ir_type
+                        self._cell_vars[name] = (cell_slot, inner_t)
+                    elif inner_t == IRType.F64 and val_slot.ir_type == IRType.I64:
                         val_slot = self._cast_to_f64(val_slot, line, col)
+                    elif self._async_task_slot is not None and val_slot.ir_type != inner_t:
+                        self._cell_vars[name] = (cell_slot, val_slot.ir_type)
                     self._emit(
                         IRInstr(
                             op=IROp.CELL_SET,
@@ -637,6 +929,14 @@ class ASTLowerer:
                             column=col,
                         )
                     )
+                    if val_slot.ir_type == IRType.DICT:
+                        self._dict_field_types[name] = dict(self._slot_dict_fields.get(val_slot.index, {}))
+                    elif val_slot.ir_type == IRType.LIST and val_slot.index in self._slot_list_elem_type:
+                        self._list_elem_types[name] = self._slot_list_elem_type[val_slot.index]
+                    elif val_slot.ir_type == IRType.TASK and val_slot.index in self._slot_task_result_type:
+                        self._var_task_result_type[name] = self._slot_task_result_type[val_slot.index]
+                        if val_slot.index in self._slot_task_dict_fields:
+                            self._var_task_dict_fields[name] = dict(self._slot_task_dict_fields[val_slot.index])
                     return
                 existing = self._vars.get(name)
                 if existing is not None and existing.ir_type == val_slot.ir_type:
@@ -950,6 +1250,30 @@ class ASTLowerer:
         if isinstance(stmt, ReturnStmt):
             if self._cur_fn is None or self._cur_fn.is_entry:
                 raise JavNativeCompileError("'return' used outside of a function.", filename=self.filename, line=line, column=col)
+            if self._async_task_slot is not None:
+                ret_t = self._async_ret_type
+                if stmt.value is not None:
+                    val = self._lower_expr(stmt.value)
+                    if ret_t == IRType.F64 and val.ir_type == IRType.I64:
+                        val = self._cast_to_f64(val, line, col)
+                    elif ret_t == IRType.NONE and val.ir_type != IRType.NONE:
+                        # Refine inferred async return type when body returns a concrete value
+                        ret_t = val.ir_type
+                        self._async_ret_type = val.ir_type
+                else:
+                    val = self._emit_const(IRType.NONE, None, line=line, col=col)
+                self._emit(
+                    IRInstr(
+                        op=IROp.TASK_COMPLETE,
+                        args=(self._async_task_slot.index, val.index),
+                        arg_types=(IRType.TASK, val.ir_type),
+                        line=line,
+                        column=col,
+                    )
+                )
+                one = self._emit_const(IRType.I64, 1, line=line, col=col)
+                self._emit(IRInstr(op=IROp.RET, args=(one.index,), ir_type=IRType.I64, line=line, column=col))
+                return
             ret_t = self._cur_fn.return_type
             if stmt.value is not None:
                 val = self._lower_expr(stmt.value)
@@ -1118,6 +1442,14 @@ class ASTLowerer:
                         column=col,
                     )
                 )
+                if inner_t == IRType.DICT and expr.name in self._dict_field_types:
+                    self._slot_dict_fields[dst.index] = dict(self._dict_field_types[expr.name])
+                elif inner_t == IRType.LIST and expr.name in self._list_elem_types:
+                    self._slot_list_elem_type[dst.index] = self._list_elem_types[expr.name]
+                elif inner_t == IRType.TASK and expr.name in self._var_task_result_type:
+                    self._slot_task_result_type[dst.index] = self._var_task_result_type[expr.name]
+                    if expr.name in self._var_task_dict_fields:
+                        self._slot_task_dict_fields[dst.index] = dict(self._var_task_dict_fields[expr.name])
                 return dst
             slot = self._vars.get(expr.name)
             if slot is None:
@@ -1179,7 +1511,25 @@ class ASTLowerer:
             return dict_slot
 
         if isinstance(expr, AwaitExpr):
-            task_slot = self._lower_expr(expr.operand)
+            operand_expr = expr.operand
+            # Inside an `async function`, transparently upgrade `await http.get(...)` /
+            # `await http.post(...)` to nonblocking `http.get_async(...)` / `http.post_async(...)`.
+            if (
+                self._async_task_slot is not None
+                and isinstance(operand_expr, CallExpr)
+                and isinstance(operand_expr.callee, MemberExpr)
+                and isinstance(operand_expr.callee.target, Identifier)
+                and self._stdlib_imports.get(operand_expr.callee.target.name) == "http"
+                and operand_expr.callee.name in ("get", "post")
+            ):
+                async_name = "get_async" if operand_expr.callee.name == "get" else "post_async"
+                operand_expr = CallExpr(
+                    callee=MemberExpr(target=operand_expr.callee.target, name=async_name, line=line, column=col),
+                    arguments=operand_expr.arguments,
+                    line=line,
+                    column=col,
+                )
+            task_slot = self._lower_expr(operand_expr)
             if task_slot.ir_type != IRType.TASK:
                 raise JavNativeCompileError(
                     f"Cannot await value of type '{task_slot.ir_type.value}' (expected a task).",
@@ -1190,6 +1540,47 @@ class ASTLowerer:
             res_t = self._slot_task_result_type.get(task_slot.index, IRType.NONE)
             if self._pending_type_hint is not None:
                 res_t = self._pending_type_hint
+            if self._async_task_slot is not None:
+                assert self._cur_fn is not None
+                # Balance global try_depth across cooperative suspension so other tasks stay unaffected
+                saved_try_depth = len(self._exc_targets)
+                for _ in range(saved_try_depth):
+                    self._emit(IRInstr(op=IROp.TRY_POP, line=line, column=col))
+                next_state = len(self._async_resume_states) + 1
+                self._emit(
+                    IRInstr(
+                        op=IROp.TASK_YIELD_ON,
+                        args=(self._async_task_slot.index, task_slot.index),
+                        arg_types=(IRType.TASK, IRType.TASK),
+                        extra=next_state,
+                        line=line,
+                        column=col,
+                    )
+                )
+                zero_ret = self._emit_const(IRType.I64, 0, line=line, col=col)
+                self._emit(IRInstr(op=IROp.RET, args=(zero_ret.index,), ir_type=IRType.I64, line=line, column=col))
+                resume_blk = self._cur_fn.new_block(f"async_resume_{next_state}")
+                self._async_resume_states.append((next_state, resume_blk.label))
+                self._cur_blk = resume_blk
+                for _ in range(saved_try_depth):
+                    self._emit(IRInstr(op=IROp.TRY_PUSH, line=line, column=col))
+                dst = self._cur_fn.new_slot("__await", res_t)
+                self._emit(
+                    IRInstr(
+                        op=IROp.TASK_TAKE_RESULT,
+                        dst=dst.index,
+                        args=(self._async_task_slot.index,),
+                        arg_types=(IRType.TASK,),
+                        extra=(res_t.runtime_tag(), self.filename),
+                        ir_type=res_t,
+                        line=line,
+                        column=col,
+                    )
+                )
+                self._emit_exc_check(line, col)
+                if res_t == IRType.DICT and task_slot.index in self._slot_task_dict_fields:
+                    self._slot_dict_fields[dst.index] = dict(self._slot_task_dict_fields[task_slot.index])
+                return dst
             dst = self._cur_fn.new_slot("__await", res_t)  # type: ignore[union-attr]
             self._emit(
                 IRInstr(
@@ -1686,6 +2077,10 @@ class ASTLowerer:
             arg_slots.append(self._emit_const(IRType.I64, 2, line=line, col=col))
         elif spec.c_symbol == "jav_rt_time_formatted_utc" and len(arg_slots) == 0:
             arg_slots.append(self._emit_const(IRType.STR, "%Y-%m-%d %H:%M:%S UTC", line=line, col=col))
+        elif spec.c_symbol == "jav_rt_channel_new" and len(arg_slots) == 0:
+            arg_slots.append(self._emit_const(IRType.I64, 0, line=line, col=col))
+        elif spec.c_symbol == "jav_rt_sem_new" and len(arg_slots) == 0:
+            arg_slots.append(self._emit_const(IRType.I64, 1, line=line, col=col))
         elif spec.c_symbol in ("jav_rt_http_get", "jav_rt_http_get_async"):
             if len(arg_slots) == 1:
                 arg_slots.append(self._emit_const(IRType.NONE, None, line=line, col=col))
@@ -1745,6 +2140,10 @@ class ASTLowerer:
             self._slot_task_dict_fields[dst.index] = dict(http_fields)
         elif spec.c_symbol == "jav_rt_sleep_async":
             self._slot_task_result_type[dst.index] = IRType.NONE
+        elif spec.c_symbol in ("jav_rt_channel_send", "jav_rt_mutex_lock", "jav_rt_sem_acquire"):
+            self._slot_task_result_type[dst.index] = IRType.BOOL
+        elif spec.c_symbol == "jav_rt_channel_receive":
+            self._slot_task_result_type[dst.index] = self._pending_type_hint or IRType.I64
 
         # Typed JSON literal inference: `json.parse('{"name": "Javed", "age": 16}')`
         if spec.c_symbol == "jav_rt_json_parse_val" and arg_exprs and isinstance(arg_exprs[0], LiteralExpr) and isinstance(arg_exprs[0].value, str):
@@ -2086,6 +2485,10 @@ class ASTLowerer:
         dst = self._cur_fn.new_slot("__ret", sig.return_type)  # type: ignore[union-attr]
         self._emit(IRInstr(op=IROp.CALL, dst=dst.index, args=tuple(cast_args), extra=sig.ir_name, ir_type=sig.return_type, line=line, column=col))
         self._emit_exc_check(line, col)
+        if sig.is_async:
+            self._slot_task_result_type[dst.index] = sig.async_result_type
+            if sig.async_result_dict_fields:
+                self._slot_task_dict_fields[dst.index] = dict(sig.async_result_dict_fields)
         return dst
 
     def _validate_dict_key_type(self, key_type: IRType, line: int, col: int) -> None:

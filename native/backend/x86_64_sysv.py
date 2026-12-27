@@ -273,8 +273,15 @@ class X86_64SysVBackend(NativeBackend):
         lines.append(f".globl {sym}")
         lines.append(f".type {sym}, @function")
         lines.append(f"{sym}:")
+        if debug:
+            lines.append("    .cfi_startproc")
         lines.append("    pushq %rbp")
+        if debug:
+            lines.append("    .cfi_def_cfa_offset 16")
+            lines.append("    .cfi_offset %rbp, -16")
         lines.append("    movq %rsp, %rbp")
+        if debug:
+            lines.append("    .cfi_def_cfa_register %rbp")
         for reg in alloc.used_callee_regs:
             lines.append(f"    pushq {reg}")
         if spill_bytes > 0:
@@ -309,6 +316,8 @@ class X86_64SysVBackend(NativeBackend):
                     lines.append(f"    .loc {dwarf_fid} {max(1, ins.line)} {max(1, ins.column)}")
                 self._emit_instr(ins, lines, str_map, file_idx, fname_lbl)
 
+        if debug:
+            lines.append("    .cfi_endproc")
         lines.append(f".size {sym}, .-{sym}")
 
     def _emit_instr(
@@ -880,6 +889,64 @@ class X86_64SysVBackend(NativeBackend):
                 self._store_slot(lines, dst, "%rax")
             return
 
+        if op == IROp.ASYNC_TASK_NEW:
+            assert dst is not None
+            step_sym = _safe_sym(str(ins.extra))
+            self._emit_rt_call(lines, "jav_rt_async_task_new", [("lea", step_sym), ("slot", str(args[0]))])
+            self._store_slot(lines, dst, "%rax")
+            return
+
+        if op == IROp.TASK_STATE_GET:
+            assert dst is not None
+            self._emit_rt_call(lines, "jav_rt_task_get_step_state", [("slot", str(args[0]))])
+            self._store_slot(lines, dst, "%rax")
+            return
+
+        if op == IROp.TASK_FRAME_GET:
+            assert dst is not None
+            self._emit_rt_call(lines, "jav_rt_task_get_frame", [("slot", str(args[0]))])
+            lines.append("    movq %rax, %rdi")
+            lines.append("    call jav_rt_closure_retain")
+            self._store_slot(lines, dst, "%rax")
+            return
+
+        if op == IROp.TASK_YIELD_ON:
+            next_state = int(ins.extra)
+            self._emit_rt_call(
+                lines,
+                "jav_rt_task_yield_on",
+                [("slot", str(args[0])), ("slot", str(args[1])), ("imm", str(next_state))],
+            )
+            return
+
+        if op == IROp.TASK_TAKE_RESULT:
+            assert dst is not None
+            expected_tag, _ = ins.extra if isinstance(ins.extra, tuple) else (ins.ir_type.runtime_tag(), "")
+            self._emit_rt_call(
+                lines,
+                "jav_rt_task_take_wait_result",
+                [("slot", str(args[0])), ("imm", str(expected_tag)), ("lea", fname_lbl), ("imm", str(ins.line))],
+            )
+            if ins.ir_type == IRType.F64:
+                lines.append("    movq %rax, %xmm0")
+                self._store_f64_xmm(lines, dst, "%xmm0")
+            else:
+                self._store_slot(lines, dst, "%rax")
+            return
+
+        if op == IROp.TASK_COMPLETE:
+            val_tag = ins.arg_types[1].runtime_tag()
+            self._emit_rt_call(
+                lines,
+                "jav_rt_task_complete",
+                [("slot", str(args[0])), ("slot", str(args[1])), ("imm", str(val_tag))],
+            )
+            return
+
+        if op == IROp.TASK_FAIL_EXC:
+            self._emit_rt_call(lines, "jav_rt_task_fail_from_exc", [("slot", str(args[0]))])
+            return
+
         if op == IROp.EXPECT_EQ:
             self._emit_rt_call(
                 lines,
@@ -1016,6 +1083,10 @@ class X86_64SysVBackend(NativeBackend):
                 gp_loads.append(("slot", str(args[1])))
                 gp_loads.append(("imm", str(arg_types[1].runtime_tag())))
                 gp_loads.append(("slot", str(args[2])))
+            elif c_sym in ("jav_rt_channel_send", "jav_rt_channel_try_send"):
+                gp_loads.append(("slot", str(args[0])))
+                gp_loads.append(("slot", str(args[1])))
+                gp_loads.append(("imm", str(arg_types[1].runtime_tag())))
             elif c_sym == "jav_rt_http_post_json":
                 gp_loads.append(("slot", str(args[0])))
                 gp_loads.append(("slot", str(args[1])))

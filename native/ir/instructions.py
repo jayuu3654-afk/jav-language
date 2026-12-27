@@ -106,7 +106,14 @@ class IROp(str, Enum):
     STDLIB_CALL = "stdlib.call"   # extra = NativeStdlibFn
 
     # Cooperative async/await (`JavTask`) & native test assertions (`expect`)
-    AWAIT_TASK = "task.await"     # dst = await(task, expected_tag)
+    AWAIT_TASK = "task.await"           # dst = await(task, expected_tag)
+    ASYNC_TASK_NEW = "task.async_new"   # dst(task) = async_task_new(step_fn_name, frame)
+    TASK_STATE_GET = "task.state_get"   # dst(i64) = get_step_state(task)
+    TASK_FRAME_GET = "task.frame_get"   # dst(closure) = get_frame(task)
+    TASK_YIELD_ON = "task.yield_on"     # yield_on(task, sub_task, next_state)
+    TASK_TAKE_RESULT = "task.take_res"  # dst = take_wait_result(task, expected_tag, filename)
+    TASK_COMPLETE = "task.complete"     # complete(task, val, val_type)
+    TASK_FAIL_EXC = "task.fail_exc"     # fail_from_active_exc(task)
     EXPECT_EQ = "expect.eq"
     EXPECT_NEQ = "expect.neq"
     EXPECT_BOOL = "expect.bool"

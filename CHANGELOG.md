@@ -2,6 +2,29 @@
 
 All notable changes to the JAV programming language are documented here.
 
+## [1.0.0] - 2026-12-27
+
+**First Stable Language Release (Linux x86-64 primary native target; ARM64 experimental/partial).**
+
+### Added
+- **Official Frozen Specification & Policies**: Created [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md), [docs/compatibility-v1.md](docs/compatibility-v1.md), [docs/platform-support.md](docs/platform-support.md), and [docs/security.md](docs/security.md).
+- **Parameterized Native `async function`s (Cooperative State Machine)**: Lowered in `native/lowering/ast_lowering.py` + `jav_async.c` using GC-tracked `JavClosure` + `JavCell` frames (zero `ucontext`/stack switching, zero blocking, 100% ASan/LSan-clean). Supports positional parameters, return values, `await` inside async functions (auto-upgrading `await http.get`/`http.post` to nonblocking async), `try`/`catch` error propagation across suspension, balanced `try_depth`, and cancellation.
+- **Native Cooperative `concurrency` Module (`ABI v5`)**: Added GC-tracked `JavChannel` (`JAV_TAG_CHANNEL = 10`), `JavMutex` (`JAV_TAG_MUTEX = 11`), and `JavSemaphore` (`JAV_TAG_SEM = 12`) to `libjav_rt.a` and `native/stdlib/module_registry.py` (single-threaded cooperative scheduler primitives — NOT OS-thread locks).
+- **HTTP/1.1 Chunked Transfer Encoding & Relative Redirects (`native/runtime/src/jav_net.c`)**: Implemented strict chunked decoding (hex sizes, `;extensions`, CRLF checks, trailers, 10 MB cap, malformed-chunk rejection) and relative `Location:` redirect resolution with full SSRF IP revalidation on every hop. Updated `User-Agent` to `JAV-Native/1.0.0`.
+- **DWARF CFI Unwind Frames (`--debug`)**: Added `.cfi_startproc`, `.cfi_def_cfa_offset`, `.cfi_offset`, `.cfi_def_cfa_register`, and `.cfi_endproc` to x86-64 and ARM64 debug builds (verified via `readelf --debug-dump=frames` and `decodedline`).
+- **ARM64 Stage A Improvements**: Added `DIV_I64`, `ABS_I64`, `NEG_F64`, `ABS_F64`, `CMP_F64`, `CAST_F64_TO_I64`, `NOT`, `TO_BOOL`, and CFI unwind directives while honestly keeping ARM64 labeled **experimental/partial** (`aarch64-linux-gnu-as` absent on host).
+- **Short English CLI Commands**: Added `jav packages` (alias `list`), `jav remove` (alias `uninstall`), and `jav help packages|install|remove`.
+- **Comprehensive Release Test Suite (`tests/test_v10_release.py`)**: 11 new tests covering 3-way closure parity, HTTP chunked/redirects/SSRF-hop/TLS-cert rejection, parameterized async concurrent overlap, native cooperative `concurrency`, 2,000-task scheduler stress under ASan/LSan, `-O0/-O1/-O2` + `--no-regalloc`, DWARF + CFI frames, ARM64 Stage A, package security, and short CLI commands.
+
+### Fixed
+- **3-Way Mutable Nested Closure Parity**: Updated `Environment.assign` (`compiler/runtime.py`), `Scope.store` (`vm/memory.py`), and `bytecode/compiler.py` (`use_fast = not self.is_function and ...`) so nested closures mutate captured enclosing non-global variables identically across **Interpreter**, **VM**, and **Native** (`11 12 13`), while keeping module-level globals shadowed (`100`).
+- **Fair FIFO Round-Robin Async Scheduler**: Replaced reverse-index stepping in `jav_async.c` with a rotating FIFO snapshot, added `wait_task` wakeup + cancellation cascade, and prevented deadlocks/spins on unresolvable waiters.
+- **Package Symlink-Escape & Lockfile Hardening (`packages/manager.py`)**: Validated package symlinks **before** `shutil.copytree()` (preventing dereferenced copying of external files!) and validated all `jav.lock.json` field types against corruption.
+- **Native Runtime GC Coverage**: Extended Bacon-Rajan cycle GC traversal and sweep in `jav_rt.c` to cover `JavTask.frame`, `JavTask.wait_task`, `JavChannel`, `JavMutex`, and `JavSemaphore`.
+
+### Changed
+- Bumped version to **`1.0.0`** and `JAV_RT_ABI_VERSION` to **`5`**.
+
 ## [0.9.0] - 2026-12-26
 
 ### Added

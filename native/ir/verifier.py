@@ -127,3 +127,11 @@ def verify_ir_module(module: IRModule) -> None:
                             filename=module.filename,
                             line=instr.line,
                         )
+                elif instr.op == IROp.ASYNC_TASK_NEW:
+                    step_name = str(instr.extra)
+                    if step_name not in fn_map:
+                        raise JavIRVerificationError(
+                            f"ASYNC_TASK_NEW targets unknown step function '{step_name}'.",
+                            filename=module.filename,
+                            line=instr.line,
+                        )

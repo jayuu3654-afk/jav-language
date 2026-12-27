@@ -17,6 +17,9 @@ class IRType(str, Enum):
     CLOSURE = "closure" # Pointer to native JavClosure object (ARC + GC-tracked)
     CELL = "cell"       # Pointer to mutable JavCell capture box (ARC + GC-tracked)
     TASK = "task"       # Pointer to cooperative JavTask object (ARC + GC-tracked)
+    CHANNEL = "channel" # Pointer to cooperative JavChannel object (ARC + GC-tracked)
+    MUTEX = "mutex"     # Pointer to cooperative JavMutex object (ARC + GC-tracked)
+    SEM = "semaphore"   # Pointer to cooperative JavSemaphore object (ARC + GC-tracked)
     NONE = "none"       # Constant 0 representing JAV `nothing`
     VOID = "void"       # Statement / no-return function result
 
@@ -26,7 +29,17 @@ class IRType(str, Enum):
 
     @property
     def is_refcounted(self) -> bool:
-        return self in (IRType.STR, IRType.LIST, IRType.DICT, IRType.CLOSURE, IRType.CELL, IRType.TASK)
+        return self in (
+            IRType.STR,
+            IRType.LIST,
+            IRType.DICT,
+            IRType.CLOSURE,
+            IRType.CELL,
+            IRType.TASK,
+            IRType.CHANNEL,
+            IRType.MUTEX,
+            IRType.SEM,
+        )
 
     def runtime_tag(self) -> int:
         """Numeric tag matching `JAV_TAG_*` in `native/runtime/include/jav_rt.h`."""
@@ -44,6 +57,9 @@ _TAG_MAP: dict[IRType, int] = {
     IRType.CLOSURE: 7,
     IRType.CELL: 8,
     IRType.TASK: 9,
+    IRType.CHANNEL: 10,
+    IRType.MUTEX: 11,
+    IRType.SEM: 12,
     IRType.VOID: 0,
 }
 
@@ -65,6 +81,14 @@ def map_annotation_to_ir(annotation: str | None) -> IRType | None:
         return IRType.LIST
     if low in ("dict", "dictionary"):
         return IRType.DICT
+    if low == "task":
+        return IRType.TASK
+    if low == "channel":
+        return IRType.CHANNEL
+    if low == "mutex":
+        return IRType.MUTEX
+    if low == "semaphore":
+        return IRType.SEM
     if low in ("none", "nothing"):
         return IRType.NONE
     return None

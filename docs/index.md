@@ -1,10 +1,17 @@
-# JAV v0.9.0 Documentation
+# JAV v1.0.0 Documentation
 
-Welcome to the official documentation for the **JAV Programming Language (`v0.9.0`)**.
+Welcome to the official documentation for the **JAV Programming Language (`v1.0.0`, Stable Release)**.
 
-## Contents
+## Core Reference
 
-1. [Simple English CLI Guide](cli-guide.md) — `jav run`, `jav build`, `jav test`, `jav help <cmd>`, `jav memory`
+- [Official v1.0.0 Language Specification](../LANGUAGE_SPEC.md)
+- [Versioning & Compatibility Policy](compatibility-v1.md)
+- [Platform Support Matrix](platform-support.md)
+- [Security Model & Honest Limitations](security.md)
+
+## Guides & Subsystems
+
+1. [Simple English CLI Guide](cli-guide.md) — `jav run`, `jav build`, `jav test`, `jav check`, `jav format`, `jav memory`, `jav packages`, `jav install`, `jav remove`, `jav help`
 2. [Getting Started & CLI Reference](getting-started.md) — installation, REPL, VM & native commands
 3. [Language Guide](language-guide.md) — syntax, types, operators, loops, functions, closures, collections, modules, errors
 4. [Type System](type-system.md) — optional annotations and compatibility rules
@@ -18,18 +25,18 @@ Welcome to the official documentation for the **JAV Programming Language (`v0.9.
 12. [Native Cycle GC](native-gc.md) — Bacon-Rajan trial-deletion collector
 13. [Native Exceptions](native-exceptions.md) — ARC-safe checked `try`/`catch` (no `setjmp`)
 14. [Native Closures](native-closures.md) — `JavClosure` & shared mutable `JavCell`
-15. [Native Standard Library](native-stdlib.md) — C11 `math`, `files`, `json`, `random`, `time`, UTF-8 `text`, `http`, `async`
-16. [Native HTTP/HTTPS & Security](native-http.md) — OpenSSL 3, SSRF blocking, DNS rebinding defense, async HTTP
-17. [Native Cooperative Async](native-async.md) — POSIX `poll()` scheduler & `JavTask`
-18. [Native ARM64 Backend (Partial)](native-arm64.md) — AAPCS64 assembly & `x19`–`x28` regalloc
-19. [Native Debugging & DWARF](native-debugging.md) — `--debug`, `.file`/`.loc`, `readelf`
+15. [Native Standard Library](native-stdlib.md) — C11 `math`, `files`, `json`, `random`, `time`, UTF-8 `text`, `http`, `async`, `concurrency`
+16. [Native HTTP/HTTPS & Security](native-http.md) — OpenSSL 3, chunked encoding, relative redirects, SSRF & DNS rebinding defense
+17. [Native Cooperative Async](native-async.md) — POSIX `poll()` FIFO scheduler, parameterized `async function`s, channels/mutexes/semaphores
+18. [Native ARM64 Backend (Experimental/Partial)](native-arm64.md) — Stage A AAPCS64 assembly & `x19`–`x28` regalloc
+19. [Native Debugging & DWARF](native-debugging.md) — `--debug`, `.file`/`.loc`, `.cfi_startproc` unwind frames, `readelf`
 20. [Native Float Registers](native-float-registers.md) — SSE2 linear-scan allocator (`%xmm8`–`%xmm15`)
 21. [Native Memory Safety](native-memory-safety.md) — ASan/LSan verification & leak diagnostics
 22. [Native Dictionaries](native-dictionaries.md) — `JavDict` insertion order & `true != 1`
 23. [Native Multi-Module Linking](native-modules.md) — dependency graph & symbol mangling
 24. [Native Register Allocation](native-register-allocation.md) — GP linear-scan allocator (`%rbx`, `%r12`–`%r15`)
-25. [Native Runtime (`ABI v4`)](native-runtime.md) — `libjav_rt.a` summary
-26. [Native ABI (`v4`)](native-abi.md) — tags & linking dependencies
+25. [Native Runtime (`ABI v5`)](native-runtime.md) — `libjav_rt.a` summary
+26. [Native ABI (`v5`)](native-abi.md) — tags & linking dependencies
 27. [Native Optimization](native-optimization.md) — `-O0`, `-O1`, `-O2` passes
 28. [Native Limitations](native-limitations.md) — feature status matrix & honest toolchain notes
 29. [Example Walkthrough](examples.md) — runnable sample programs

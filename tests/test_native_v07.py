@@ -320,7 +320,7 @@ show mid.triple_plus_one(10)
     assert proc.stdout == "init:base\ninit:mid\ninit:main\n31\n"
 
     meta = json.loads(build.metadata_path.read_text(encoding="utf-8"))
-    assert meta["abi_version"] == 4
+    assert meta["abi_version"] == 5
     assert meta["arc_enabled"] is True
     assert meta["modules"] == ["base", "mid", "main"]
 
@@ -435,11 +435,11 @@ def test_cli_v07_memory_native_and_flags(tmp_path: Path) -> None:
 
     ver = cli("version")
     assert ver.returncode == 0
-    assert "0.9.0" in ver.stdout
+    assert "1.0.0" in ver.stdout
 
     mem = cli("memory", "--native", "--stats", "--leaks", "--objects")
     assert mem.returncode == 0, mem.stderr
-    assert "ABI v4" in mem.stdout
+    assert "ABI v5" in mem.stdout
     assert "Live objects:      0" in mem.stdout
     assert "WARNING:" not in mem.stdout
 
@@ -469,7 +469,7 @@ def test_c_runtime_dict_remove_clear_tombstones_and_double_free_asan(tmp_path: P
 
 int main(int argc, char **argv) {
     jav_rt_init();
-    assert(jav_rt_abi_version() == 4);
+    assert(jav_rt_abi_version() == 5);
 
     if (argc > 1 && strcmp(argv[1], "double_free") == 0) {
         JavStr *s = jav_rt_str_from_cstr("boom");

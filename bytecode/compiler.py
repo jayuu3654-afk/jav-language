@@ -441,10 +441,15 @@ class BytecodeCompiler:
                 if stmt.return_type is not None
                 else None
             )
-            # Promote leaf functions (no nested closures) to fast indexed local slots!
+            # Promote top-level leaf functions (no nested closures) to fast indexed local slots!
+            # Nested functions (`self.is_function == True`) stay on LOAD_NAME/STORE_NAME so
+            # captured mutable variables share state identically with Interpreter & Native.
             has_nested = self._body_has_nested_function(stmt.body)
-            use_fast = not has_nested and not norm_param_types and not any(
-                isinstance(s, SetStmt) and s.type_annotation is not None for s in stmt.body
+            use_fast = (
+                not self.is_function
+                and not has_nested
+                and not norm_param_types
+                and not any(isinstance(s, SetStmt) and s.type_annotation is not None for s in stmt.body)
             )
             local_names = self._collect_local_names(stmt.params, stmt.body) if use_fast else []
             fn_compiler = BytecodeCompiler(

@@ -24,6 +24,19 @@ class Scope:
             self.declared_types[name] = declared_type
 
     def store(self, name: str, value: Any) -> None:
+        """Store in the current scope, or update a captured non-global enclosing local."""
+        if name in self.values:
+            self.values[name] = value
+            return
+        # Match Interpreter & Native lexical closure semantics: mutate captured
+        # non-global bindings, while leaving module-level globals shadowed.
+        if not name.startswith("\0"):
+            scope = self.parent
+            while scope is not None and scope.parent is not None:
+                if name in scope.values:
+                    scope.values[name] = value
+                    return
+                scope = scope.parent
         self.values[name] = value
 
     def get_declared_type(self, name: str) -> str | None:

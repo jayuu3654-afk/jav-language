@@ -4,19 +4,20 @@
 #include <stdint.h>
 
 /*
- * JAV Native Runtime ABI v4 (JAV v0.9.0)
+ * JAV Native Runtime ABI v5 (JAV v1.0.0)
  *
  * Stable C ABI called by machine code emitted from JAV's x86-64 and ARM64 backends.
  * Zero Python dependencies.
  *
- * Changes from ABI v3 -> v4:
- * - Adds JAV_TAG_TASK = 9 (JavTask cooperative async scheduler + nonblocking HTTP tasks)
- * - Adds native random (deterministic PRNG + separate OS CSPRNG), time (UTC + monotonic),
- *   UTF-8-aware text module, native POSIX+OpenSSL HTTP/HTTPS (sync + async, SSRF defense),
- *   and native `expect` assertion helpers.
+ * Changes from ABI v4 -> v5:
+ * - Adds JavTask `wait_task`, `step_state`, and `frame` for compiler-generated
+ *   parameterized cooperative async/await state machines.
+ * - Adds JAV_TAG_CHANNEL = 10, JAV_TAG_MUTEX = 11, JAV_TAG_SEM = 12 (GC-tracked
+ *   cooperative single-threaded concurrency primitives; NOT OS-thread locks).
+ * - Switches cooperative scheduler to fair FIFO round-robin stepping.
  */
 
-#define JAV_RT_ABI_VERSION 4
+#define JAV_RT_ABI_VERSION 5
 
 #define JAV_TAG_NONE    0
 #define JAV_TAG_BOOL    1
@@ -28,6 +29,9 @@
 #define JAV_TAG_CLOSURE 7
 #define JAV_TAG_CELL    8
 #define JAV_TAG_TASK    9
+#define JAV_TAG_CHANNEL 10
+#define JAV_TAG_MUTEX   11
+#define JAV_TAG_SEM     12
 
 #define JAV_IMMORTAL_REF INT64_MAX
 
@@ -119,7 +123,46 @@ struct JavTask {
     int wait_fd;
     short wait_events;     /* POLLIN / POLLOUT */
     int64_t wake_at_ms;    /* monotonic deadline for timer/timeout (0 = none) */
+    int64_t step_state;    /* state-machine index for async function frames */
+    JavClosure *frame;     /* GC-tracked captured params/locals for async fn */
+    JavTask *wait_task;    /* child task currently awaited (cooperative suspension) */
 };
+
+typedef struct JavSendWaiter {
+    JavBox value;
+    JavTask *task;
+} JavSendWaiter;
+
+typedef struct JavChannel {
+    JavGCHeader gc;
+    int64_t capacity;      /* 0 = unbounded FIFO, > 0 = bounded */
+    int64_t closed;
+    JavBox *buf;
+    int64_t buf_len;
+    int64_t buf_cap;
+    JavSendWaiter *send_waiters;
+    int64_t send_len;
+    int64_t send_cap;
+    JavTask **recv_waiters;
+    int64_t recv_len;
+    int64_t recv_cap;
+} JavChannel;
+
+typedef struct JavMutex {
+    JavGCHeader gc;
+    int64_t locked;
+    JavTask **waiters;
+    int64_t wait_len;
+    int64_t wait_cap;
+} JavMutex;
+
+typedef struct JavSemaphore {
+    JavGCHeader gc;
+    int64_t count;
+    JavTask **waiters;
+    int64_t wait_len;
+    int64_t wait_cap;
+} JavSemaphore;
 
 typedef struct JavGCStats {
     int64_t enabled;
@@ -141,6 +184,9 @@ int64_t    jav_rt_live_dict(void);
 int64_t    jav_rt_live_closure(void);
 int64_t    jav_rt_live_cell(void);
 int64_t    jav_rt_live_task(void);
+int64_t    jav_rt_live_channel(void);
+int64_t    jav_rt_live_mutex(void);
+int64_t    jav_rt_live_sem(void);
 int64_t    jav_rt_total_allocs(void);
 int64_t    jav_rt_total_frees(void);
 int64_t    jav_rt_peak_allocs(void);
@@ -265,21 +311,55 @@ int64_t     jav_rt_closure_get_env(JavClosure *cl, int64_t index);
 void       *jav_rt_closure_fn_ptr(JavClosure *cl);
 
 /* Cooperative Async Scheduler & Tasks (jav_async.c) */
-JavTask *jav_rt_task_new(JavTaskStepFn step_fn, void *user_ctx, void (*cleanup_fn)(void *ctx));
-JavTask *jav_rt_task_retain(JavTask *task);
-void     jav_rt_task_release(JavTask *task);
-void     jav_rt_task_complete(JavTask *task, int64_t bits, int64_t tag);
-void     jav_rt_task_fail(JavTask *task, const char *exc_type, const char *msg);
-void     jav_rt_task_cancel(JavTask *task);
-int64_t  jav_rt_task_state(JavTask *task);
-int64_t  jav_rt_task_is_done(JavTask *task);
-JavTask *jav_rt_task_from_closure(JavClosure *cl);
-JavTask *jav_rt_task_spawn(JavTask *task);
-void     jav_rt_scheduler_step(void);
-void     jav_rt_scheduler_drain(void);
-int64_t  jav_rt_task_await(JavTask *task, int64_t expected_tag, const char *filename, int64_t line);
-JavTask *jav_rt_sleep_async(double seconds);
-void     jav_rt_scheduler_shutdown(void);
+JavTask    *jav_rt_task_new(JavTaskStepFn step_fn, void *user_ctx, void (*cleanup_fn)(void *ctx));
+JavTask    *jav_rt_task_retain(JavTask *task);
+void        jav_rt_task_release(JavTask *task);
+void        jav_rt_task_complete(JavTask *task, int64_t bits, int64_t tag);
+void        jav_rt_task_fail(JavTask *task, const char *exc_type, const char *msg);
+void        jav_rt_task_fail_from_exc(JavTask *task);
+int64_t     jav_rt_task_cancel(JavTask *task);
+int64_t     jav_rt_task_is_cancelled(JavTask *task);
+int64_t     jav_rt_task_state(JavTask *task);
+JavStr     *jav_rt_task_state_name(JavTask *task);
+int64_t     jav_rt_task_is_done(JavTask *task);
+JavTask    *jav_rt_task_from_closure(JavClosure *cl);
+JavTask    *jav_rt_async_task_new(JavTaskStepFn step_fn, JavClosure *frame);
+void        jav_rt_task_set_step_state(JavTask *task, int64_t state);
+int64_t     jav_rt_task_get_step_state(JavTask *task);
+JavClosure *jav_rt_task_get_frame(JavTask *task);
+void        jav_rt_task_yield_on(JavTask *task, JavTask *sub_task, int64_t next_state);
+int64_t     jav_rt_task_take_wait_result(JavTask *task, int64_t expected_tag, const char *filename, int64_t line);
+JavTask    *jav_rt_task_spawn(JavTask *task);
+void        jav_rt_scheduler_step(void);
+void        jav_rt_scheduler_drain(void);
+int64_t     jav_rt_task_await(JavTask *task, int64_t expected_tag, const char *filename, int64_t line);
+JavTask    *jav_rt_sleep_async(double seconds);
+void        jav_rt_scheduler_shutdown(void);
+
+/* Cooperative Channels, Mutexes, Semaphores (single-threaded scheduler; NOT OS threads) */
+JavChannel   *jav_rt_channel_new(int64_t capacity, const char *filename, int64_t line);
+JavChannel   *jav_rt_channel_retain(JavChannel *ch);
+void          jav_rt_channel_release(JavChannel *ch);
+JavTask      *jav_rt_channel_send(JavChannel *ch, int64_t bits, int64_t tag, const char *filename, int64_t line);
+int64_t       jav_rt_channel_try_send(JavChannel *ch, int64_t bits, int64_t tag, const char *filename, int64_t line);
+JavTask      *jav_rt_channel_receive(JavChannel *ch, const char *filename, int64_t line);
+int64_t       jav_rt_channel_close(JavChannel *ch);
+int64_t       jav_rt_channel_is_closed(JavChannel *ch);
+int64_t       jav_rt_channel_len(JavChannel *ch);
+
+JavMutex     *jav_rt_mutex_new(void);
+JavMutex     *jav_rt_mutex_retain(JavMutex *m);
+void          jav_rt_mutex_release(JavMutex *m);
+JavTask      *jav_rt_mutex_lock(JavMutex *m);
+int64_t       jav_rt_mutex_unlock(JavMutex *m, const char *filename, int64_t line);
+int64_t       jav_rt_mutex_is_locked(JavMutex *m);
+
+JavSemaphore *jav_rt_sem_new(int64_t initial, const char *filename, int64_t line);
+JavSemaphore *jav_rt_sem_retain(JavSemaphore *s);
+void          jav_rt_sem_release(JavSemaphore *s);
+JavTask      *jav_rt_sem_acquire(JavSemaphore *s);
+int64_t       jav_rt_sem_release_permit(JavSemaphore *s);
+int64_t       jav_rt_sem_available(JavSemaphore *s);
 
 /* Native random module (PRNG + separate OS CSPRNG) */
 void    jav_rt_random_seed(int64_t seed);

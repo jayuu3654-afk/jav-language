@@ -231,7 +231,7 @@ static void http_build_request(HttpCtx *ctx) {
     ctx->req_buf = (char *)malloc(cap);
     size_t len = (size_t)snprintf(
         ctx->req_buf, cap,
-        "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: JAV-Native/0.9.0\r\nConnection: close\r\n",
+        "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: JAV-Native/1.0.0\r\nConnection: close\r\n",
         ctx->method, ctx->parsed.path, ctx->parsed.host);
 
     if (ctx->req_headers) {
@@ -258,8 +258,107 @@ static void http_build_request(HttpCtx *ctx) {
     ctx->req_sent = 0;
 }
 
-static JavDict *http_parse_response(HttpCtx *ctx, int *is_redirect, char *redir_url, size_t redir_sz) {
+/* Strict HTTP/1.1 Transfer-Encoding: chunked decoder.
+ * Returns 1 on success (decoded body written to *out_buf / *out_len),
+ * 0 if incomplete, -1 if malformed or exceeds JAV_HTTP_MAX_BODY. */
+static int decode_chunked_body(const char *src, size_t src_len, char **out_buf, size_t *out_len) {
+    size_t pos = 0;
+    size_t cap = src_len < 64 ? 64 : src_len;
+    size_t len = 0;
+    char *dst = (char *)malloc(cap + 1);
+    if (!dst) return -1;
+
+    while (1) {
+        if (pos >= src_len) { free(dst); return 0; }
+        const char *line_start = src + pos;
+        const char *crlf = NULL;
+        for (size_t i = pos; i + 1 < src_len; i++) {
+            if (src[i] == '\r' && src[i + 1] == '\n') { crlf = src + i; break; }
+        }
+        if (!crlf) { free(dst); return 0; }
+
+        /* Parse hexadecimal chunk size (stopping before optional ';extension' or spaces) */
+        const char *p = line_start;
+        if (p == crlf || !isxdigit((unsigned char)*p)) { free(dst); return -1; }
+        size_t chunk_sz = 0;
+        while (p < crlf && isxdigit((unsigned char)*p)) {
+            int digit = (*p >= '0' && *p <= '9') ? (*p - '0')
+                      : (*p >= 'a' && *p <= 'f') ? (*p - 'a' + 10)
+                      : (*p - 'A' + 10);
+            if (chunk_sz > (JAV_HTTP_MAX_BODY >> 4)) { free(dst); return -1; }
+            chunk_sz = (chunk_sz << 4) | (size_t)digit;
+            p++;
+        }
+        while (p < crlf && (*p == ' ' || *p == '\t')) p++;
+        if (p < crlf && *p != ';') { free(dst); return -1; }
+
+        pos = (size_t)(crlf - src) + 2;
+        if (chunk_sz == 0) {
+            /* Consume optional trailer headers up to empty line */
+            if (pos + 1 < src_len && src[pos] == '\r' && src[pos + 1] == '\n') {
+                dst[len] = '\0';
+                *out_buf = dst;
+                *out_len = len;
+                return 1;
+            }
+            const char *end_trail = NULL;
+            for (size_t i = pos; i + 3 < src_len; i++) {
+                if (src[i] == '\r' && src[i + 1] == '\n' && src[i + 2] == '\r' && src[i + 3] == '\n') {
+                    end_trail = src + i;
+                    break;
+                }
+            }
+            if (!end_trail) { free(dst); return 0; }
+            dst[len] = '\0';
+            *out_buf = dst;
+            *out_len = len;
+            return 1;
+        }
+        if (len + chunk_sz > JAV_HTTP_MAX_BODY) { free(dst); return -1; }
+        if (pos + chunk_sz + 2 > src_len) { free(dst); return 0; }
+        if (src[pos + chunk_sz] != '\r' || src[pos + chunk_sz + 1] != '\n') { free(dst); return -1; }
+
+        if (len + chunk_sz + 1 > cap) {
+            while (len + chunk_sz + 1 > cap) cap *= 2;
+            char *nd = (char *)realloc(dst, cap + 1);
+            if (!nd) { free(dst); return -1; }
+            dst = nd;
+        }
+        memcpy(dst + len, src + pos, chunk_sz);
+        len += chunk_sz;
+        pos += chunk_sz + 2;
+    }
+}
+
+static int value_contains_ci(const char *s, size_t slen, const char *needle) {
+    size_t nlen = strlen(needle);
+    if (nlen == 0 || nlen > slen) return 0;
+    for (size_t i = 0; i + nlen <= slen; i++) {
+        if (strncasecmp(s + i, needle, nlen) == 0) return 1;
+    }
+    return 0;
+}
+
+static void resolve_redirect_url(const ParsedURL *base, const char *loc, char *out, size_t out_sz) {
+    if (strncasecmp(loc, "http://", 7) == 0 || strncasecmp(loc, "https://", 8) == 0) {
+        snprintf(out, out_sz, "%s", loc);
+        return;
+    }
+    const char *scheme = base->is_https ? "https" : "http";
+    int default_port = (base->is_https && strcmp(base->port, "443") == 0) ||
+                       (!base->is_https && strcmp(base->port, "80") == 0);
+    if (loc[0] == '/') {
+        if (default_port) snprintf(out, out_sz, "%s://%s%s", scheme, base->host, loc);
+        else snprintf(out, out_sz, "%s://%s:%s%s", scheme, base->host, base->port, loc);
+    } else {
+        if (default_port) snprintf(out, out_sz, "%s://%s/%s", scheme, base->host, loc);
+        else snprintf(out, out_sz, "%s://%s:%s/%s", scheme, base->host, base->port, loc);
+    }
+}
+
+static JavDict *http_parse_response(HttpCtx *ctx, int *is_redirect, char *redir_url, size_t redir_sz, int *bad_chunk) {
     *is_redirect = 0;
+    *bad_chunk = 0;
     redir_url[0] = '\0';
     if (!ctx->resp_buf || ctx->resp_len == 0) return NULL;
     ctx->resp_buf[ctx->resp_len] = '\0';
@@ -273,6 +372,7 @@ static JavDict *http_parse_response(HttpCtx *ctx, int *is_redirect, char *redir_
     const char *sp = strchr(ctx->resp_buf, ' ');
     if (sp && sp < hdr_end) status = strtoll(sp + 1, NULL, 10);
 
+    int is_chunked = 0;
     JavDict *headers = jav_rt_dict_new(8);
     char *line = strstr(ctx->resp_buf, "\r\n");
     if (line) line += 2;
@@ -288,10 +388,18 @@ static JavDict *http_parse_response(HttpCtx *ctx, int *is_redirect, char *redir_
             JavStr *hk = jav_rt_str_from_len(line, (int64_t)klen);
             JavStr *hv = jav_rt_str_from_len(vs, (int64_t)vlen);
             jav_rt_dict_set(headers, (int64_t)(uintptr_t)hk, JAV_TAG_STR, (int64_t)(uintptr_t)hv, JAV_TAG_STR, ctx->filename, ctx->line);
+            if (klen == 17 && strncasecmp(line, "Transfer-Encoding", 17) == 0 &&
+                value_contains_ci(vs, vlen, "chunked")) {
+                is_chunked = 1;
+            }
             if ((status == 301 || status == 302 || status == 303 || status == 307 || status == 308) &&
                 klen == 8 && strncasecmp(line, "Location", 8) == 0) {
-                *is_redirect = 1;
-                snprintf(redir_url, redir_sz, "%.*s", (int)vlen, vs);
+                char raw_loc[2048];
+                snprintf(raw_loc, sizeof(raw_loc), "%.*s", (int)(vlen < sizeof(raw_loc) - 1 ? vlen : sizeof(raw_loc) - 1), vs);
+                if (!has_bad_ctrl(raw_loc, (int64_t)strlen(raw_loc))) {
+                    *is_redirect = 1;
+                    resolve_redirect_url(&ctx->parsed, raw_loc, redir_url, redir_sz);
+                }
             }
             jav_rt_str_release(hk);
             jav_rt_str_release(hv);
@@ -306,7 +414,21 @@ static JavDict *http_parse_response(HttpCtx *ctx, int *is_redirect, char *redir_
 
     const char *body_start = hdr_end + sep_len;
     size_t body_len = ctx->resp_len - (size_t)(body_start - ctx->resp_buf);
-    JavStr *body_str = jav_rt_str_from_len(body_start, (int64_t)body_len);
+    JavStr *body_str = NULL;
+    if (is_chunked) {
+        char *decoded = NULL;
+        size_t decoded_len = 0;
+        int rc = decode_chunked_body(body_start, body_len, &decoded, &decoded_len);
+        if (rc != 1) {
+            jav_rt_dict_release(headers);
+            *bad_chunk = 1;
+            return NULL;
+        }
+        body_str = jav_rt_str_from_len(decoded, (int64_t)decoded_len);
+        free(decoded);
+    } else {
+        body_str = jav_rt_str_from_len(body_start, (int64_t)body_len);
+    }
     JavStr *url_str = jav_rt_str_from_cstr(ctx->cur_url);
 
     JavDict *resp = jav_rt_dict_new(8);
@@ -478,8 +600,9 @@ static int64_t http_step(JavTask *task) {
             }
         }
         int is_redir = 0;
+        int bad_chunk = 0;
         char redir_url[2400];
-        JavDict *resp = http_parse_response(ctx, &is_redir, redir_url, sizeof(redir_url));
+        JavDict *resp = http_parse_response(ctx, &is_redir, redir_url, sizeof(redir_url), &bad_chunk);
         if (is_redir) {
             if (ctx->redirects >= JAV_HTTP_MAX_REDIRECTS) {
                 jav_rt_task_fail(task, "NetworkError", "Too many HTTP redirects (limit is 5).");
@@ -492,6 +615,10 @@ static int64_t http_step(JavTask *task) {
             ctx->resp_len = 0;
             task->wait_fd = -1;
             return 0;
+        }
+        if (bad_chunk) {
+            jav_rt_task_fail(task, "NetworkError", "Malformed or truncated chunked HTTP response.");
+            return 1;
         }
         if (!resp) {
             jav_rt_task_fail(task, "NetworkError", "Malformed HTTP response.");

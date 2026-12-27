@@ -178,8 +178,8 @@ def test_ir_verifier_rejects_malformed_ir() -> None:
 
 def test_unsupported_features_report_explicit_error(tmp_path: Path) -> None:
     unsupported_samples = [
-        'import concurrency\nshow concurrency.channel()\n',
-        'async function f\n    return 1\nend\n',
+        'let x as magic_type = 1\n',
+        'function f(a as unknown_type)\n    return a\nend\n',
     ]
     for idx, src in enumerate(unsupported_samples):
         f = tmp_path / f"unsup_{idx}.jav"

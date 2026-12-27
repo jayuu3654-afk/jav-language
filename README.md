@@ -2,13 +2,21 @@
   <img src="assets/jav-logo.svg" alt="JAV Programming Language Logo" width="128" height="128">
 </p>
 
-# JAV Programming Language
+# JAV Programming Language — v1.0.0 (Stable Release)
 
-**JAV** is a simple, readable, beginner-friendly general-purpose programming language built from scratch in Python (no `eval()` or `exec()`, zero runtime dependencies).
+**JAV** is a simple, readable, beginner-friendly general-purpose programming language with its own lexer, parser, AST, bytecode compiler & VM (`JBC v2`), intermediate representation (JAV IR), and standalone **Linux x86-64 native compiler (`libjav_rt.a`, ABI v5)** — zero `eval()`/`exec()`/`pickle`, and zero Python runtime dependency in native executables.
 
-Current version: **`v0.9.0`** — includes the reference **tree-walking interpreter**, **bytecode compiler & optimized VM (`JBC v2`, v1-compatible)**, **x86-64 native compiler & runtime (`libjav_rt.a`, ABI v4)** with **ARC + trial-deletion cycle GC**, **ARC-safe `try`/`catch`**, **native closures**, **C11 stdlib (`math`, `files`, `json`, `random`, `time`, UTF-8 `text`, OpenSSL 3 SSRF-safe `http`)**, **cooperative `poll()` async/await + async HTTP**, **native `expect` & `jav test --engine native`**, **DWARF `.debug_line`**, **typed JSON inference**, **GP + SSE2 register allocation**, and a **partial ARM64 AAPCS64 assembly backend** (`--arch arm64 --emit-asm`).
+Current version: **`v1.0.0`** — includes:
+- Frozen **Interpreter / VM / Native** core language semantics (including **mutable nested closure parity** and `true != 1`)
+- **Parameterized native `async function`s** lowered to cooperative GC-tracked state machines (`await http.get(url)` works nonblockingly!)
+- **Native cooperative `concurrency` module** (`channel`, `mutex`, `semaphore` — single-threaded scheduler)
+- **Stabilized native HTTP/1.1 & HTTPS** (OpenSSL 3 `SSL_VERIFY_PEER` + SNI + hostname check, **chunked transfer decoding**, relative redirects, SSRF + DNS rebinding + CRLF injection defense)
+- **ARC + Bacon-Rajan trial-deletion cycle GC**, **ARC-safe `try`/`catch` (zero `setjmp`/`longjmp`)**, **GP + SSE2 register allocation**
+- **DWARF `.debug_line` + CFI unwind frames (`--debug`)**
+- **Experimental/partial ARM64 backend** (`--arch arm64 --emit-asm`, Stage A ops)
+- **Short English CLI**: `jav run`, `jav build`, `jav test`, `jav check`, `jav format`, `jav memory`, `jav packages`, `jav install`, `jav remove`, `jav help`, `jav version`
 
-See [CHANGELOG.md](CHANGELOG.md), [JAV_LANGUAGE_SPECIFICATION.md](JAV_LANGUAGE_SPECIFICATION.md), [JAV_LONG_TERM_ARCHITECTURE.md](JAV_LONG_TERM_ARCHITECTURE.md), and [docs/index.md](docs/index.md).
+See [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md), [CHANGELOG.md](CHANGELOG.md), [docs/compatibility-v1.md](docs/compatibility-v1.md), [docs/platform-support.md](docs/platform-support.md), [docs/security.md](docs/security.md), and [docs/index.md](docs/index.md).
 
 ## Quick Start
 
@@ -19,11 +27,16 @@ python3 jav.py run examples/hello.jav --engine vm --optimize
 python3 jav.py run examples/hello.jav --engine native -O2
 
 # Compile a standalone ELF64 native executable (zero Python runtime required!)
+python3 jav.py build examples/hello.jav -o hello_bin -O2
+./hello_bin
 python3 jav.py targets
 python3 jav.py inspect-ir examples/hello.jav -O2
-python3 jav.py compile examples/hello.jav --target native -O2 --output hello_bin
 python3 jav.py inspect-native hello_bin
-./hello_bin
+
+# Packages (short commands — local paths / local registry only, zero install scripts)
+python3 jav.py packages
+python3 jav.py install ./my_pkg
+python3 jav.py remove my_pkg
 
 # Async/await & cooperative concurrency (VM)
 python3 jav.py run examples/async_demo.jav --engine vm
@@ -90,7 +103,7 @@ main.py             # entry point wrapper
 - No Python `eval()`, `exec()`, or `pickle` anywhere in the compiler, bytecode format, VM, or runtime.
 - `.jbc` bytecode files include magic (`JAVB`), format version, payload length, and SHA-256 checksum; every file is statically verified (`bytecode/verifier.py`) before execution.
 - File I/O (`files`, `json`) uses application-level path sandboxing (`--sandbox <dir>` or workspace/script folder), not OS container isolation.
-- `http` allows only `http://`/`https://`, blocks CRLF headers, enforces timeouts (default 10s, max 120s) and a 10 MB response cap, with no SSRF IP blocklist.
+- `http` allows only `http://`/`https://`, blocks CRLF headers, enforces timeouts (default 10s, max 120s) and a 10 MB response cap. **Native `jav_net.c`** additionally enforces full SSRF IP blocklisting, DNS rebinding mitigation, redirect hop revalidation, chunked decoding, and OpenSSL 3 TLS verification (see [docs/security.md](docs/security.md)).
 - `jav.py install` never executes installation scripts and supports local paths or a configured local registry folder only.
 
 ## Running Tests & Benchmarks

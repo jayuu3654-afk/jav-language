@@ -94,10 +94,31 @@ def _version_satisfies(version: str, constraint: str) -> bool:
     return True
 
 
+def _validate_no_escaping_symlinks(directory: Path) -> None:
+    """Reject any symlink inside a package folder that points outside the package root."""
+    root = directory.resolve()
+    for entry in directory.rglob("*"):
+        if entry.is_symlink():
+            resolved = entry.resolve()
+            if not resolved.is_relative_to(root):
+                raise JavPackageError(
+                    f"Unsafe symlink '{entry}' escapes package directory '{directory}'.",
+                    suggestion="Remove external symlinks before installing this package.",
+                )
+
+
 def _compute_dir_sha256(directory: Path) -> str:
-    """Compute a deterministic SHA-256 digest of all files inside a package folder."""
+    """Compute a deterministic SHA-256 digest of all regular files inside a package folder."""
+    root = directory.resolve()
     digest = hashlib.sha256()
     for file_path in sorted(p for p in directory.rglob("*") if p.is_file()):
+        if file_path.is_symlink():
+            target = file_path.resolve()
+            if not target.is_relative_to(root):
+                raise JavPackageError(
+                    f"Unsafe symlink '{file_path}' escapes package directory '{directory}'.",
+                    suggestion="Remove external symlinks before installing this package.",
+                )
         rel = file_path.relative_to(directory).as_posix()
         digest.update(rel.encode("utf-8"))
         digest.update(b"\0")
@@ -174,15 +195,42 @@ class PackageManager:
                 filename=str(self.lockfile_path),
                 suggestion="Delete jav.lock.json and run 'jav install' to regenerate it.",
             )
+        if not isinstance(raw, dict) or not isinstance(raw.get("packages", {}), dict):
+            raise JavPackageError(
+                f"Corrupted lockfile '{LOCKFILE_NAME}': expected JSON object with 'packages' map.",
+                filename=str(self.lockfile_path),
+                suggestion="Delete jav.lock.json and run 'jav install' to regenerate it.",
+            )
         packages: dict[str, InstalledPackage] = {}
+        required_keys = ("name", "version", "entry", "source", "sha256")
         for name, info in raw.get("packages", {}).items():
+            if not isinstance(name, str) or not isinstance(info, dict):
+                raise JavPackageError(
+                    f"Corrupted lockfile entry '{name}' in '{LOCKFILE_NAME}'.",
+                    filename=str(self.lockfile_path),
+                    suggestion="Delete jav.lock.json and run 'jav install' to regenerate it.",
+                )
+            for rk in required_keys:
+                if not isinstance(info.get(rk), str):
+                    raise JavPackageError(
+                        f"Corrupted lockfile entry '{name}': missing or invalid field '{rk}'.",
+                        filename=str(self.lockfile_path),
+                        suggestion="Delete jav.lock.json and run 'jav install' to regenerate it.",
+                    )
+            deps_raw = info.get("dependencies", {})
+            if not isinstance(deps_raw, dict):
+                raise JavPackageError(
+                    f"Corrupted lockfile entry '{name}': 'dependencies' must be an object.",
+                    filename=str(self.lockfile_path),
+                    suggestion="Delete jav.lock.json and run 'jav install' to regenerate it.",
+                )
             packages[name] = InstalledPackage(
                 name=info["name"],
                 version=info["version"],
                 entry=info["entry"],
                 source=info["source"],
                 sha256=info["sha256"],
-                dependencies=dict(info.get("dependencies", {})),
+                dependencies={str(k): str(v) for k, v in deps_raw.items()},
             )
         return packages
 
@@ -427,6 +475,7 @@ class PackageManager:
                 else:
                     created_dirs.append(dest)
 
+                _validate_no_escaping_symlinks(pkg_meta.source_dir)
                 shutil.copytree(
                     pkg_meta.source_dir,
                     dest,

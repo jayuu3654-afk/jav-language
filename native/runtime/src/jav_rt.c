@@ -18,6 +18,9 @@ static int64_t g_live_dict = 0;
 static int64_t g_live_closure = 0;
 static int64_t g_live_cell = 0;
 static int64_t g_live_task = 0;
+static int64_t g_live_channel = 0;
+static int64_t g_live_mutex = 0;
+static int64_t g_live_sem = 0;
 static int64_t g_total_allocs = 0;
 static int64_t g_total_frees = 0;
 static int64_t g_peak_allocs = 0;
@@ -56,6 +59,9 @@ static void record_alloc(int64_t tag) {
     else if (tag == JAV_TAG_CLOSURE) g_live_closure++;
     else if (tag == JAV_TAG_CELL) g_live_cell++;
     else if (tag == JAV_TAG_TASK) g_live_task++;
+    else if (tag == JAV_TAG_CHANNEL) g_live_channel++;
+    else if (tag == JAV_TAG_MUTEX) g_live_mutex++;
+    else if (tag == JAV_TAG_SEM) g_live_sem++;
     if (g_live_allocs > g_peak_allocs) g_peak_allocs = g_live_allocs;
 }
 
@@ -68,6 +74,9 @@ static void record_free(int64_t tag) {
     else if (tag == JAV_TAG_CLOSURE) g_live_closure--;
     else if (tag == JAV_TAG_CELL) g_live_cell--;
     else if (tag == JAV_TAG_TASK) g_live_task--;
+    else if (tag == JAV_TAG_CHANNEL) g_live_channel--;
+    else if (tag == JAV_TAG_MUTEX) g_live_mutex--;
+    else if (tag == JAV_TAG_SEM) g_live_sem--;
 }
 
 void jav_rt_record_alloc_obj(int64_t tag) { record_alloc(tag); }
@@ -149,6 +158,7 @@ int64_t jav_rt_abi_version(void) { return JAV_RT_ABI_VERSION; }
 void jav_rt_init(void) {
     g_live_allocs = g_live_str = g_live_list = g_live_dict = 0;
     g_live_closure = g_live_cell = g_live_task = 0;
+    g_live_channel = g_live_mutex = g_live_sem = 0;
     g_total_allocs = g_total_frees = g_peak_allocs = 0;
     g_gc_head = g_gc_tail = NULL;
     g_gc_candidates = 0;
@@ -170,7 +180,7 @@ void jav_rt_print_stats(void) {
         "  Total allocations: %lld\n"
         "  Total frees:       %lld\n"
         "  Peak live objects: %lld\n"
-        "  Live objects:      %lld (str=%lld, list=%lld, dict=%lld, closure=%lld, cell=%lld, task=%lld)\n",
+        "  Live objects:      %lld (str=%lld, list=%lld, dict=%lld, closure=%lld, cell=%lld, task=%lld, chan=%lld, mutex=%lld, sem=%lld)\n",
         JAV_RT_ABI_VERSION,
         (long long)g_total_allocs,
         (long long)g_total_frees,
@@ -181,7 +191,10 @@ void jav_rt_print_stats(void) {
         (long long)g_live_dict,
         (long long)g_live_closure,
         (long long)g_live_cell,
-        (long long)g_live_task);
+        (long long)g_live_task,
+        (long long)g_live_channel,
+        (long long)g_live_mutex,
+        (long long)g_live_sem);
 }
 
 void jav_rt_gc_print_stats(void) {
@@ -229,10 +242,11 @@ void jav_rt_shutdown(void) {
     }
     if ((!stats_env || stats_env[0] != '1') && leaks_env && leaks_env[0] == '1') {
         fprintf(stderr,
-                "JAV Native Leak Check: live=%lld (str=%lld, list=%lld, dict=%lld, closure=%lld, cell=%lld, task=%lld)\n",
+                "JAV Native Leak Check: live=%lld (str=%lld, list=%lld, dict=%lld, closure=%lld, cell=%lld, task=%lld, chan=%lld, mutex=%lld, sem=%lld)\n",
                 (long long)g_live_allocs, (long long)g_live_str, (long long)g_live_list,
                 (long long)g_live_dict, (long long)g_live_closure, (long long)g_live_cell,
-                (long long)g_live_task);
+                (long long)g_live_task, (long long)g_live_channel, (long long)g_live_mutex,
+                (long long)g_live_sem);
     }
 }
 
@@ -243,6 +257,9 @@ int64_t jav_rt_live_dict(void)    { return g_live_dict; }
 int64_t jav_rt_live_closure(void) { return g_live_closure; }
 int64_t jav_rt_live_cell(void)    { return g_live_cell; }
 int64_t jav_rt_live_task(void)    { return g_live_task; }
+int64_t jav_rt_live_channel(void) { return g_live_channel; }
+int64_t jav_rt_live_mutex(void)   { return g_live_mutex; }
+int64_t jav_rt_live_sem(void)     { return g_live_sem; }
 int64_t jav_rt_total_allocs(void) { return g_total_allocs; }
 int64_t jav_rt_total_frees(void)  { return g_total_frees; }
 int64_t jav_rt_peak_allocs(void)  { return g_peak_allocs; }
@@ -372,6 +389,9 @@ void jav_rt_retain_val(int64_t bits, int64_t tag) {
     else if (tag == JAV_TAG_CLOSURE) jav_rt_closure_retain((JavClosure *)(uintptr_t)bits);
     else if (tag == JAV_TAG_CELL) jav_rt_cell_retain((JavCell *)(uintptr_t)bits);
     else if (tag == JAV_TAG_TASK) jav_rt_task_retain((JavTask *)(uintptr_t)bits);
+    else if (tag == JAV_TAG_CHANNEL) jav_rt_channel_retain((JavChannel *)(uintptr_t)bits);
+    else if (tag == JAV_TAG_MUTEX) jav_rt_mutex_retain((JavMutex *)(uintptr_t)bits);
+    else if (tag == JAV_TAG_SEM) jav_rt_sem_retain((JavSemaphore *)(uintptr_t)bits);
 }
 
 void jav_rt_release_val(int64_t bits, int64_t tag) {
@@ -382,6 +402,9 @@ void jav_rt_release_val(int64_t bits, int64_t tag) {
     else if (tag == JAV_TAG_CLOSURE) jav_rt_closure_release((JavClosure *)(uintptr_t)bits);
     else if (tag == JAV_TAG_CELL) jav_rt_cell_release((JavCell *)(uintptr_t)bits);
     else if (tag == JAV_TAG_TASK) jav_rt_task_release((JavTask *)(uintptr_t)bits);
+    else if (tag == JAV_TAG_CHANNEL) jav_rt_channel_release((JavChannel *)(uintptr_t)bits);
+    else if (tag == JAV_TAG_MUTEX) jav_rt_mutex_release((JavMutex *)(uintptr_t)bits);
+    else if (tag == JAV_TAG_SEM) jav_rt_sem_release((JavSemaphore *)(uintptr_t)bits);
 }
 
 /* ---------- Strings ---------- */
@@ -486,6 +509,9 @@ static JavStr *format_value_seen(int64_t bits, int64_t tag, int nested, const vo
         case JAV_TAG_CLOSURE: return jav_rt_str_from_cstr("<closure>");
         case JAV_TAG_CELL:    return jav_rt_str_from_cstr("<cell>");
         case JAV_TAG_TASK:    return jav_rt_str_from_cstr("<task>");
+        case JAV_TAG_CHANNEL: return jav_rt_str_from_cstr("<channel>");
+        case JAV_TAG_MUTEX:   return jav_rt_str_from_cstr("<mutex>");
+        case JAV_TAG_SEM:     return jav_rt_str_from_cstr("<semaphore>");
         default:              return jav_rt_str_from_cstr("unknown");
     }
 }
@@ -557,6 +583,9 @@ JavStr *jav_rt_type_of(int64_t tag) {
         case JAV_TAG_DICT:    return jav_rt_str_from_cstr("dictionary");
         case JAV_TAG_CLOSURE: return jav_rt_str_from_cstr("function");
         case JAV_TAG_TASK:    return jav_rt_str_from_cstr("task");
+        case JAV_TAG_CHANNEL: return jav_rt_str_from_cstr("channel");
+        case JAV_TAG_MUTEX:   return jav_rt_str_from_cstr("mutex");
+        case JAV_TAG_SEM:     return jav_rt_str_from_cstr("semaphore");
         default:              return jav_rt_str_from_cstr("unknown");
     }
 }
@@ -1225,7 +1254,8 @@ void *jav_rt_closure_fn_ptr(JavClosure *cl) { return cl ? cl->fn_ptr : NULL; }
 static JavGCHeader *box_as_gc(JavBox b) {
     if (b.bits == 0) return NULL;
     if (b.tag == JAV_TAG_LIST || b.tag == JAV_TAG_DICT || b.tag == JAV_TAG_CLOSURE ||
-        b.tag == JAV_TAG_CELL || b.tag == JAV_TAG_TASK) {
+        b.tag == JAV_TAG_CELL || b.tag == JAV_TAG_TASK || b.tag == JAV_TAG_CHANNEL ||
+        b.tag == JAV_TAG_MUTEX || b.tag == JAV_TAG_SEM) {
         return (JavGCHeader *)(uintptr_t)b.bits;
     }
     return NULL;
@@ -1261,6 +1291,32 @@ static void gc_visit_children(JavGCHeader *hdr, gc_visit_fn fn, void *ctx) {
         JavTask *task = (JavTask *)hdr;
         JavGCHeader *cr = box_as_gc(task->result);
         if (cr) fn(cr, ctx);
+        if (task->frame) fn(&task->frame->gc, ctx);
+        if (task->wait_task) fn(&task->wait_task->gc, ctx);
+    } else if (hdr->gc_kind == JAV_TAG_CHANNEL) {
+        JavChannel *ch = (JavChannel *)hdr;
+        for (int64_t i = 0; i < ch->buf_len; i++) {
+            JavGCHeader *cb = box_as_gc(ch->buf[i]);
+            if (cb) fn(cb, ctx);
+        }
+        for (int64_t i = 0; i < ch->send_len; i++) {
+            JavGCHeader *cv = box_as_gc(ch->send_waiters[i].value);
+            if (cv) fn(cv, ctx);
+            if (ch->send_waiters[i].task) fn(&ch->send_waiters[i].task->gc, ctx);
+        }
+        for (int64_t i = 0; i < ch->recv_len; i++) {
+            if (ch->recv_waiters[i]) fn(&ch->recv_waiters[i]->gc, ctx);
+        }
+    } else if (hdr->gc_kind == JAV_TAG_MUTEX) {
+        JavMutex *m = (JavMutex *)hdr;
+        for (int64_t i = 0; i < m->wait_len; i++) {
+            if (m->waiters[i]) fn(&m->waiters[i]->gc, ctx);
+        }
+    } else if (hdr->gc_kind == JAV_TAG_SEM) {
+        JavSemaphore *s = (JavSemaphore *)hdr;
+        for (int64_t i = 0; i < s->wait_len; i++) {
+            if (s->waiters[i]) fn(&s->waiters[i]->gc, ctx);
+        }
     }
 }
 
@@ -1380,6 +1436,29 @@ int64_t jav_rt_gc_collect(void) {
                 if (task->exc_msg) jav_rt_str_release(task->exc_msg);
                 free(task);
                 record_free(JAV_TAG_TASK);
+            } else if (h->gc_kind == JAV_TAG_CHANNEL) {
+                JavChannel *ch = (JavChannel *)h;
+                for (int64_t k = 0; k < ch->buf_len; k++) {
+                    if (ch->buf[k].tag == JAV_TAG_STR) jav_rt_str_release((JavStr *)(uintptr_t)ch->buf[k].bits);
+                }
+                for (int64_t k = 0; k < ch->send_len; k++) {
+                    if (ch->send_waiters[k].value.tag == JAV_TAG_STR) jav_rt_str_release((JavStr *)(uintptr_t)ch->send_waiters[k].value.bits);
+                }
+                free(ch->buf);
+                free(ch->send_waiters);
+                free(ch->recv_waiters);
+                free(ch);
+                record_free(JAV_TAG_CHANNEL);
+            } else if (h->gc_kind == JAV_TAG_MUTEX) {
+                JavMutex *m = (JavMutex *)h;
+                free(m->waiters);
+                free(m);
+                record_free(JAV_TAG_MUTEX);
+            } else if (h->gc_kind == JAV_TAG_SEM) {
+                JavSemaphore *s = (JavSemaphore *)h;
+                free(s->waiters);
+                free(s);
+                record_free(JAV_TAG_SEM);
             }
         }
         free(garbage);

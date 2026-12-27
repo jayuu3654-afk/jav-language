@@ -41,7 +41,20 @@ class Environment:
             self.declared_types[name] = declared_type
 
     def assign(self, name: str, value: Any) -> None:
-        """Assign to a variable in the current scope."""
+        """Assign to a variable in the current scope, or update a captured non-global local."""
+        if name in self.values:
+            self.values[name] = value
+            return
+        # Walk enclosing non-global scopes so nested closures share mutable state
+        # identically across Interpreter, VM, and Native backends while protecting
+        # module-level globals from accidental shadowing writes.
+        if not name.startswith("\0"):
+            env = self.parent
+            while env is not None and env.parent is not None:
+                if name in env.values:
+                    env.values[name] = value
+                    return
+                env = env.parent
         self.values[name] = value
 
     def get_declared_type(self, name: str) -> str | None:

@@ -1,6 +1,6 @@
-# JAV Native ABI (`v0.9.0`, ABI v4, x86-64 & ARM64)
+# JAV Native ABI (`v1.0.0`, ABI v5, x86-64 & ARM64)
 
-`JAV_RT_ABI_VERSION` is **`4`** (queried via `jav_rt_abi_version()`). ABI v3 archives are incompatible with ABI v4 because `JAV_TAG_TASK = 9` and scheduler/networking APIs were added.
+`JAV_RT_ABI_VERSION` is **`5`** (queried via `jav_rt_abi_version()`). ABI v4 archives are incompatible with ABI v5 because `JavTask` gained `step_state`/`frame`/`wait_task`, and `JAV_TAG_CHANNEL (10)`, `JAV_TAG_MUTEX (11)`, and `JAV_TAG_SEM (12)` were added.
 
 ## Value Tags (`jav_rt.h`)
 
@@ -16,6 +16,9 @@
 | `JAV_TAG_CLOSURE` | `7` | `closure` | `JavClosure*` (ARC + GC) |
 | `JAV_TAG_CELL` | `8` | `cell` | `JavCell*` (ARC + GC) |
 | `JAV_TAG_TASK` | `9` | `task` | `JavTask*` (ARC + GC) |
+| `JAV_TAG_CHANNEL` | `10` | `channel` | `JavChannel*` (ARC + GC) |
+| `JAV_TAG_MUTEX` | `11` | `mutex` | `JavMutex*` (ARC + GC) |
+| `JAV_TAG_SEM` | `12` | `semaphore` | `JavSemaphore*` (ARC + GC) |
 
 ## Linking Dependencies (Linux x86-64)
 

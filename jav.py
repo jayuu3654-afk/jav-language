@@ -68,9 +68,9 @@ Usage:
   python jav.py analyze <path> [--strict]    Run static analysis without executing
   python jav.py test [<path>] [--verbose]    Discover and run JAV test blocks
   python jav.py init [--force]               Create jav.toml project manifest
+  python jav.py packages                     List installed packages (alias: list)
   python jav.py install [<pkg_or_path>]      Install local package(s)
-  python jav.py uninstall <pkg>              Uninstall a package
-  python jav.py list                         List installed packages
+  python jav.py remove <pkg>                 Remove a package (alias: uninstall)
   python jav.py update [<pkg>]               Update installed local package(s)
   python jav.py version                      Show version information
   python jav.py help [<command>]             Show general or command-specific help
@@ -400,7 +400,19 @@ _COMMAND_HELP: dict[str, str] = {
         "Usage:\n"
         "  jav memory [--stats|--objects|--gc|--limits]\n"
         "  jav memory --native [--stats|--leaks|--gc|--gc-stats|--objects]\n"
-        "Inspect Python-hosted logical heap or native ABI v3 ARC + cycle GC diagnostics."
+        "Inspect Python-hosted logical heap or native ABI v5 ARC + cycle GC diagnostics."
+    ),
+    "packages": (
+        "Usage: jav packages (alias: jav list)\n"
+        "List local packages installed in jav_packages/ and tracked in jav.lock.json."
+    ),
+    "install": (
+        "Usage: jav install [<pkg_or_path>]\n"
+        "Install local package(s) from a folder path or configured local registry (never runs scripts)."
+    ),
+    "remove": (
+        "Usage: jav remove <pkg> (alias: jav uninstall <pkg>)\n"
+        "Remove an installed package from jav_packages/, jav.toml, and jav.lock.json."
     ),
 }
 
@@ -1013,7 +1025,7 @@ def main(argv: list[str] | None = None) -> int:
     if command == "test":
         return cmd_test(rest, sandbox_dir=sandbox_dir, engine=engine)
 
-    if command in ("init", "install", "uninstall", "list", "update"):
+    if command in ("init", "install", "uninstall", "remove", "list", "packages", "update"):
         try:
             pm = PackageManager(Path.cwd(), registry_dir=registry_dir)
             if command == "init":
@@ -1035,14 +1047,14 @@ def main(argv: list[str] | None = None) -> int:
                             f"  entry:  {pkg.entry}"
                         )
                 return 0
-            if command == "uninstall":
+            if command in ("uninstall", "remove"):
                 if not rest:
-                    print("Error: Missing package name for 'uninstall'.", file=sys.stderr)
+                    print(f"Error: Missing package name for '{command}'.", file=sys.stderr)
                     return 1
                 removed = pm.uninstall(rest[0])
-                print(f"Uninstalled {removed.name} v{removed.version}.")
+                print(f"Removed {removed.name} v{removed.version}.")
                 return 0
-            if command == "list":
+            if command in ("list", "packages"):
                 packages = pm.list_installed()
                 if not packages:
                     print("No packages installed.")
