@@ -1409,11 +1409,55 @@ def cmd_android(args: list[str]) -> int:
                 package_id=pkg_val,
                 force=force,
             )
-            print(f"Initialized JAV v1.8.0 Android project: {target_dir} ({manifest_path})")
+            print(f"Initialized JAV v1.9.0 Android project: {target_dir} ({manifest_path})")
             return 0
         except Exception as err:
             print(f"Error: {err}", file=sys.stderr)
             return 1
+
+    if sub == "camera":
+        action = rem[0] if rem else "check"
+        if action not in ("check", "info"):
+            print(f"Error: Unknown 'jav android camera' subcommand '{action}'. Expected: check.", file=sys.stderr)
+            return 1
+        devs = list_devices()
+        print("Android Camera2 API: implemented in android_camera module (Android ABI v5).")
+        print("  Required permission: android.permission.CAMERA (explicit in jav.toml).")
+        print(f"  Connected devices:   {len(devs)} ({', '.join(d.serial for d in devs) if devs else 'none — device test pending'})")
+        return 0
+
+    if sub == "sensors":
+        action = rem[0] if rem else "list"
+        if action not in ("list", "check"):
+            print(f"Error: Unknown 'jav android sensors' subcommand '{action}'. Expected: list.", file=sys.stderr)
+            return 1
+        print("Supported Android sensor types (android_sensors, Android ABI v5):")
+        for s in (
+            "accelerometer (m/s^2)",
+            "magnetometer (uT)",
+            "gyroscope (rad/s)",
+            "light (lx)",
+            "pressure (hPa)",
+            "proximity (cm)",
+            "gravity (m/s^2)",
+            "linear_acceleration (m/s^2)",
+            "rotation_vector (unitless)",
+            "step_detector (event)",
+            "step_counter (steps)",
+        ):
+            print(f"  - {s}")
+        return 0
+
+    if sub == "location":
+        action = rem[0] if rem else "check"
+        if action not in ("check", "info"):
+            print(f"Error: Unknown 'jav android location' subcommand '{action}'. Expected: check.", file=sys.stderr)
+            return 1
+        devs = list_devices()
+        print("Android LocationManager API: implemented in android_location module (Android ABI v5).")
+        print("  Required permission: fine_location or coarse_location (never auto-enabled).")
+        print(f"  Connected devices:   {len(devs)} ({', '.join(d.serial for d in devs) if devs else 'none — device test pending'})")
+        return 0
 
     if sub == "devices":
         try:
@@ -1512,7 +1556,7 @@ def cmd_android(args: list[str]) -> int:
 
     print(
         f"Error: Unknown 'jav android' subcommand '{sub}'.\n"
-        "Expected: init, info, check, doctor, devices, logs, build, package, inspect, install, run, clean.",
+        "Expected: init, info, check, doctor, camera, sensors, location, devices, logs, build, package, inspect, install, run, clean.",
         file=sys.stderr,
     )
     return 1

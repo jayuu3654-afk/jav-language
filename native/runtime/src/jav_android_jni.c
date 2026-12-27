@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "jav_android.h"
+#include "jav_android_hw.h"
 #include "jav_rt.h"
 
 #include <pthread.h>
@@ -200,6 +201,10 @@ int jav_android_dispatch_lifecycle(int event_kind) {
         invoke_jav_closure0(jcl);
         jav_rt_closure_release(jcl);
     }
+    if (event_kind == JAV_AND_EV_PAUSE)   jav_android_hw_on_pause();
+    if (event_kind == JAV_AND_EV_STOP)    jav_android_hw_on_stop();
+    if (event_kind == JAV_AND_EV_RESUME)  jav_android_hw_on_resume();
+    if (event_kind == JAV_AND_EV_DESTROY) jav_android_hw_shutdown();
     return 1;
 }
 

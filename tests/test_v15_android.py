@@ -149,7 +149,7 @@ static void cb(int ev, void *ctx) {
 }
 
 int main(void) {
-    assert(jav_android_abi_version() == 4);
+    assert(jav_android_abi_version() == 5);
     assert(jav_android_init() == 1);
     assert(jav_android_init() == 0); /* duplicate init guarded */
     assert(jav_android_is_initialized() == 1);
@@ -198,7 +198,8 @@ int main(void) {
         [
             "gcc", "-std=c11", "-Wall", "-Wextra", "-O0", "-g",
             "-fsanitize=address", "-fno-omit-frame-pointer",
-            f"-I{inc}", "-pthread", "-o", str(exe), str(harness), str(src), str(rt_lib),
+            f"-I{inc}", "-pthread", "-o", str(exe), str(harness), str(src),
+            str(ROOT / "native" / "runtime" / "src" / "jav_android_hw.c"), str(rt_lib),
             "-lssl", "-lcrypto", "-lm", "-ldl",
         ],
         capture_output=True,

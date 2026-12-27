@@ -2,6 +2,22 @@
 
 All notable changes to the JAV programming language are documented here.
 
+## [1.9.0] - 2026-12-27
+
+**Android Hardware Abstraction Layer, Permissions, Generation-Tagged Handles & Lifecycle Cleanup (Android ABI v5; Linux ABI remains v9).**
+
+### Added
+- **Hardware C ABI & Implementation (`native/runtime/include/jav_android_hw.h`, `native/runtime/src/jav_android_hw.c`)**: Generation-tagged 64-bit opaque handles for cameras, sensors, and location subscriptions with stale-handle & double-close protection, permission state machine with request-once guard, and lifecycle hooks (`onPause` deactivates active sensors/preview; `onStop`/`onDestroy` closes all hardware handles).
+- **Registered Stdlib Modules (`native/stdlib/module_registry.py`)**: `android_permissions`, `android_device`, `android_sensors`, `android_location`, `android_camera`, `android_notify`.
+- **Android Builder & CLI (`android/builder.py`, `jav.py`)**: Compiles `jav_android_hw.c` into `arm64-v8a` `libjav_app.so`; added `jav android camera check`, `jav android sensors list`, and `jav android location check`.
+- **Tests, Docs & Example**: `tests/test_v19_android_hardware.py` (ASan harness + CLI + ARM64 APK build), `docs/android-v19-runtime.md`, `examples/android/v19_hardware/src/main.jav`.
+
+### Changed
+- Bumped version to **`1.9.0`** and `JAV_ANDROID_ABI_VERSION` to **`5`** (Linux `JAV_RT_ABI_VERSION` remains **`9`**).
+
+### Honest Scope Note
+- Live Java-side Camera2 / SensorManager / LocationManager / BatteryManager / NotificationManager bindings are not yet device-tested (`adb devices` was empty); the C ABI safely raises `PermissionError` / `CameraError` / `LocationError` instead of faking hardware data.
+
 ## [1.8.0] - 2026-12-27
 
 **Android Native Runtime Parity — Direct `jav_net.c`, `jav_net_v13.c` & `jav_db_ipc.c` Compilation, Pure-C WebSocket SHA-1/Base64, Android Shared Memory & Optional OpenSSL/SQLite Hooks (Android ABI v4; Linux ABI remains v9).**

@@ -35,6 +35,7 @@ def test_v18_no_openssl_sha1_rfc6455_and_tls_error_asan(tmp_path: Path) -> None:
             "jav_net_v13.c",
             "jav_db_ipc.c",
             "jav_android_jni.c",
+            "jav_android_hw.c",
         )
     ]
     harness = tmp_path / "v18_no_ossl.c"
@@ -47,7 +48,7 @@ def test_v18_no_openssl_sha1_rfc6455_and_tls_error_asan(tmp_path: Path) -> None:
 #include "jav_rt.h"
 
 int main(void) {
-    assert(jav_android_abi_version() == 4);
+    assert(jav_android_abi_version() == 5);
 
     /* 1. Verify TCP loopback works with JAV_HAS_OPENSSL=0 */
     JavStr *loop = jav_rt_str_from_cstr("127.0.0.1");
@@ -159,7 +160,7 @@ def test_v18_android_arm64_apk_links_real_net_ipc_no_stubs_and_clean_elf(tmp_pat
     assert res.native_so_bundled is True
 
     meta = json.loads(res.metadata_path.read_text(encoding="utf-8"))
-    assert meta["android_abi_version"] == 4
+    assert meta["android_abi_version"] == 5
     assert meta["linux_abi_version"] == 9
     assert meta["openssl_bundled"] is False
     assert meta["sqlite_bundled"] is False

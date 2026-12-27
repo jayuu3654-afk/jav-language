@@ -339,7 +339,7 @@ def test_cli_gui_info_check_help_and_package(tmp_path: Path) -> None:
             timeout=60,
         )
 
-    assert "1.8.0" in cli("version").stdout
+    assert "1.9.0" in cli("version").stdout
     h = cli("help", "gui")
     assert h.returncode == 0
     assert "jav gui info" in h.stdout

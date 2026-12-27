@@ -170,6 +170,7 @@ def build_android_apk(
                 "jav_net_v13.c",
                 "jav_db_ipc.c",
                 "jav_android_jni.c",
+                "jav_android_hw.c",
             )
         ]
         extra_cflags: list[str] = []
@@ -352,7 +353,7 @@ def build_android_apk(
         "modules": compiled_modules,
         "openssl_bundled": openssl_bundled,
         "sqlite_bundled": sqlite_bundled,
-        "android_abi_version": 4,
+        "android_abi_version": 5,
         "linux_abi_version": 9,
         "signature_verified": sig_ok,
         "aab_supported": False,
