@@ -2,11 +2,12 @@
   <img src="assets/jav-logo.svg" alt="JAV Programming Language Logo" width="128" height="128">
 </p>
 
-# JAV Programming Language — v1.3.0
+# JAV Programming Language — v1.4.0
 
-**JAV** is a simple, readable, beginner-friendly general-purpose programming language with its own lexer, parser, AST, bytecode compiler & VM (`JBC v2`), intermediate representation (JAV IR), and standalone **Linux x86-64 native compiler (`libjav_rt.a`, ABI v8)** — zero `eval()`/`exec()`/`pickle`, and zero Python runtime dependency in native executables.
+**JAV** is a simple, readable, beginner-friendly general-purpose programming language with its own lexer, parser, AST, bytecode compiler & VM (`JBC v2`), intermediate representation (JAV IR), and standalone **Linux x86-64 native compiler (`libjav_rt.a`, ABI v9)** — zero `eval()`/`exec()`/`pickle`, and zero Python runtime dependency in native executables.
 
-Current version: **`v1.3.0`** — includes:
+Current version: **`v1.4.0`** — includes:
+- **Native Desktop GUI Framework (`import gui`, Qt 6.8.2 backend via `libjav_gui_qt6.so`, ABI v9)** — windows, multi-window, 17 native widgets, 4 layouts, events & closures, UI-thread enforcement & `gui.dispatch()`, 2D `QPainter` canvas with PNG export, themes/QSS styling, dialogs, clipboard, notifications, accessibility, and `jav gui info|check|package`
 - **Native Networking, TLS & Linux `epoll` Async (`import net`, ABI v8)** — POSIX TCP/UDP, IPv4/IPv6 DNS, OpenSSL 3 TLS (`SSL_VERIFY_PEER`, SNI, hostname & custom CA verification), nonblocking `epoll` async tasks
 - **RFC 6455 WebSocket (`import websocket`)** — `ws://` & `wss://` client and server-side upgrade, text/binary/ping/pong/close, masking, malformed/oversize rejection
 - **Database Abstraction & Native SQLite3 (`import database`, `import sqlite`, `import postgres`)** — SQLite3 loaded dynamically via `dlopen("libsqlite3.so.0")` (prepared statements, bindings, transactions, owner-thread confinement); PostgreSQL interface stub honestly deferred
@@ -20,7 +21,7 @@ Current version: **`v1.3.0`** — includes:
 - **ARC + Bacon-Rajan cycle GC**, **ARC-safe `try`/`catch`**, **GP + SSE2 regalloc**, **DWARF `.debug_line` + CFI + `.javdebug.json`**
 - **ARM64 Stage B codegen (experimental/code-gen-only on x86-64 host)**
 
-See [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md), [CHANGELOG.md](CHANGELOG.md), [docs/v13-architecture.md](docs/v13-architecture.md), [docs/native-networking.md](docs/native-networking.md), [docs/websocket.md](docs/websocket.md), [docs/database-api.md](docs/database-api.md), [docs/ipc.md](docs/ipc.md), and [docs/thread-safety.md](docs/thread-safety.md).
+See [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md), [CHANGELOG.md](CHANGELOG.md), [docs/v14-architecture.md](docs/v14-architecture.md), [docs/gui-api.md](docs/gui-api.md), [docs/gui-packaging.md](docs/gui-packaging.md), [docs/v13-architecture.md](docs/v13-architecture.md), [docs/native-networking.md](docs/native-networking.md), and [docs/thread-safety.md](docs/thread-safety.md).
 
 ## Quick Start
 

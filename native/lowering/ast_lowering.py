@@ -2046,8 +2046,14 @@ class ASTLowerer:
                         column=col,
                     )
                 return self._emit_stdlib_call_ir(spec, expr.arguments, f"{std_mod}.{fn_name}", line, col)
-            # Support method syntax on native thread sync, atomic, net, websocket, db, and ipc handles.
-            if alias in self._vars and self._vars[alias].ir_type in (
+            # Support method syntax on native thread sync, atomic, net, websocket, db, ipc, and gui handles
+            # (including handles captured inside lexical closure cells!).
+            _recv_t = (
+                self._cell_vars[alias][1]
+                if alias in self._cell_vars
+                else (self._vars[alias].ir_type if alias in self._vars else None)
+            )
+            if _recv_t in (
                 IRType.TMUTEX,
                 IRType.TSEM,
                 IRType.TCHAN,
@@ -2058,8 +2064,12 @@ class ASTLowerer:
                 IRType.DB_STMT,
                 IRType.IPC_PIPE,
                 IRType.SHM,
+                IRType.GUI_WINDOW,
+                IRType.GUI_WIDGET,
+                IRType.GUI_LAYOUT,
+                IRType.GUI_CANVAS,
             ):
-                recv_t = self._vars[alias].ir_type
+                recv_t = _recv_t
                 method_map: dict[tuple[IRType, str], tuple[str, str]] = {
                     (IRType.TMUTEX, "acquire"): ("thread", "acquire"),
                     (IRType.TMUTEX, "try_acquire"): ("thread", "try_acquire"),
@@ -2126,6 +2136,90 @@ class ASTLowerer:
                     (IRType.SHM, "write_text"): ("ipc", "shm_write_text"),
                     (IRType.SHM, "read_text"): ("ipc", "shm_read_text"),
                     (IRType.SHM, "close"): ("ipc", "shm_close"),
+                    # GUI Window
+                    (IRType.GUI_WINDOW, "show"): ("gui", "win_show"),
+                    (IRType.GUI_WINDOW, "hide"): ("gui", "win_hide"),
+                    (IRType.GUI_WINDOW, "close"): ("gui", "win_close"),
+                    (IRType.GUI_WINDOW, "destroy"): ("gui", "win_destroy"),
+                    (IRType.GUI_WINDOW, "set_title"): ("gui", "win_set_title"),
+                    (IRType.GUI_WINDOW, "get_title"): ("gui", "win_get_title"),
+                    (IRType.GUI_WINDOW, "resize"): ("gui", "win_resize"),
+                    (IRType.GUI_WINDOW, "size"): ("gui", "win_size"),
+                    (IRType.GUI_WINDOW, "set_min_size"): ("gui", "win_set_min_size"),
+                    (IRType.GUI_WINDOW, "set_max_size"): ("gui", "win_set_max_size"),
+                    (IRType.GUI_WINDOW, "minimize"): ("gui", "win_minimize"),
+                    (IRType.GUI_WINDOW, "maximize"): ("gui", "win_maximize"),
+                    (IRType.GUI_WINDOW, "restore"): ("gui", "win_restore"),
+                    (IRType.GUI_WINDOW, "fullscreen"): ("gui", "win_fullscreen"),
+                    (IRType.GUI_WINDOW, "is_visible"): ("gui", "win_is_visible"),
+                    (IRType.GUI_WINDOW, "dpi_scale"): ("gui", "win_dpi_scale"),
+                    (IRType.GUI_WINDOW, "set_icon"): ("gui", "win_set_icon"),
+                    (IRType.GUI_WINDOW, "set_content"): ("gui", "win_set_content"),
+                    (IRType.GUI_WINDOW, "on_close"): ("gui", "win_on_close"),
+                    (IRType.GUI_WINDOW, "on_resize"): ("gui", "win_on_resize"),
+                    (IRType.GUI_WINDOW, "shortcut"): ("gui", "win_shortcut"),
+                    (IRType.GUI_WINDOW, "add_menu"): ("gui", "win_add_menu"),
+                    (IRType.GUI_WINDOW, "add_toolbar"): ("gui", "win_add_toolbar"),
+                    # GUI Widget
+                    (IRType.GUI_WIDGET, "destroy"): ("gui", "w_destroy"),
+                    (IRType.GUI_WIDGET, "set_text"): ("gui", "w_set_text"),
+                    (IRType.GUI_WIDGET, "get_text"): ("gui", "w_get_text"),
+                    (IRType.GUI_WIDGET, "set_enabled"): ("gui", "w_set_enabled"),
+                    (IRType.GUI_WIDGET, "is_enabled"): ("gui", "w_is_enabled"),
+                    (IRType.GUI_WIDGET, "set_visible"): ("gui", "w_set_visible"),
+                    (IRType.GUI_WIDGET, "set_checked"): ("gui", "w_set_checked"),
+                    (IRType.GUI_WIDGET, "is_checked"): ("gui", "w_is_checked"),
+                    (IRType.GUI_WIDGET, "set_value"): ("gui", "w_set_value"),
+                    (IRType.GUI_WIDGET, "get_value"): ("gui", "w_get_value"),
+                    (IRType.GUI_WIDGET, "set_range"): ("gui", "w_set_range"),
+                    (IRType.GUI_WIDGET, "set_min_size"): ("gui", "w_set_min_size"),
+                    (IRType.GUI_WIDGET, "set_max_size"): ("gui", "w_set_max_size"),
+                    (IRType.GUI_WIDGET, "set_tooltip"): ("gui", "w_set_tooltip"),
+                    (IRType.GUI_WIDGET, "focus"): ("gui", "w_focus"),
+                    (IRType.GUI_WIDGET, "set_style"): ("gui", "w_set_style"),
+                    (IRType.GUI_WIDGET, "set_accessible"): ("gui", "w_set_accessible"),
+                    (IRType.GUI_WIDGET, "on_click"): ("gui", "w_on_click"),
+                    (IRType.GUI_WIDGET, "on_change"): ("gui", "w_on_change"),
+                    (IRType.GUI_WIDGET, "on_key_press"): ("gui", "w_on_key_press"),
+                    (IRType.GUI_WIDGET, "on_key_release"): ("gui", "w_on_key_release"),
+                    (IRType.GUI_WIDGET, "on_mouse_press"): ("gui", "w_on_mouse_press"),
+                    (IRType.GUI_WIDGET, "on_mouse_release"): ("gui", "w_on_mouse_release"),
+                    (IRType.GUI_WIDGET, "on_focus"): ("gui", "w_on_focus"),
+                    (IRType.GUI_WIDGET, "on_blur"): ("gui", "w_on_blur"),
+                    (IRType.GUI_WIDGET, "emit_click"): ("gui", "w_emit_click"),
+                    (IRType.GUI_WIDGET, "add_item"): ("gui", "w_add_item"),
+                    (IRType.GUI_WIDGET, "clear_items"): ("gui", "w_clear_items"),
+                    (IRType.GUI_WIDGET, "item_count"): ("gui", "w_item_count"),
+                    (IRType.GUI_WIDGET, "set_selected"): ("gui", "w_set_selected"),
+                    (IRType.GUI_WIDGET, "get_selected"): ("gui", "w_get_selected"),
+                    (IRType.GUI_WIDGET, "set_header"): ("gui", "table_set_header"),
+                    (IRType.GUI_WIDGET, "set_cell"): ("gui", "table_set_cell"),
+                    (IRType.GUI_WIDGET, "get_cell"): ("gui", "table_get_cell"),
+                    (IRType.GUI_WIDGET, "set_child"): ("gui", "scroll_set_child"),
+                    (IRType.GUI_WIDGET, "add_tab"): ("gui", "tabs_add_tab"),
+                    (IRType.GUI_WIDGET, "add_action"): ("gui", "menu_add_action"),
+                    (IRType.GUI_WIDGET, "add_tool"): ("gui", "toolbar_add_action"),
+                    # GUI Layout
+                    (IRType.GUI_LAYOUT, "add"): ("gui", "layout_add"),
+                    (IRType.GUI_LAYOUT, "add_grid"): ("gui", "layout_add_grid"),
+                    (IRType.GUI_LAYOUT, "place"): ("gui", "layout_place"),
+                    (IRType.GUI_LAYOUT, "set_margins"): ("gui", "layout_set_margins"),
+                    (IRType.GUI_LAYOUT, "set_spacing"): ("gui", "layout_set_spacing"),
+                    # GUI Canvas
+                    (IRType.GUI_CANVAS, "clear"): ("gui", "c_clear"),
+                    (IRType.GUI_CANVAS, "draw_line"): ("gui", "c_line"),
+                    (IRType.GUI_CANVAS, "draw_rect"): ("gui", "c_rect"),
+                    (IRType.GUI_CANVAS, "draw_rounded_rect"): ("gui", "c_rounded_rect"),
+                    (IRType.GUI_CANVAS, "draw_circle"): ("gui", "c_circle"),
+                    (IRType.GUI_CANVAS, "draw_text"): ("gui", "c_text"),
+                    (IRType.GUI_CANVAS, "draw_image"): ("gui", "c_image"),
+                    (IRType.GUI_CANVAS, "save"): ("gui", "c_save"),
+                    (IRType.GUI_CANVAS, "restore"): ("gui", "c_restore"),
+                    (IRType.GUI_CANVAS, "translate"): ("gui", "c_translate"),
+                    (IRType.GUI_CANVAS, "rotate"): ("gui", "c_rotate"),
+                    (IRType.GUI_CANVAS, "scale"): ("gui", "c_scale"),
+                    (IRType.GUI_CANVAS, "clip"): ("gui", "c_clip"),
+                    (IRType.GUI_CANVAS, "render_png"): ("gui", "c_render_png"),
                 }
                 mapped = method_map.get((recv_t, fn_name))
                 if mapped is not None:
@@ -2290,7 +2384,7 @@ class ASTLowerer:
         col: int,
     ) -> IRSlot:
         min_a = spec.min_args if spec.min_args is not None else len(spec.param_types)
-        max_a = len(spec.param_types) + (1 if spec.uses_box_val else 0)
+        max_a = len(spec.param_types) + (1 if spec.uses_box_val and not spec.c_symbol.startswith("jav_rt_gui_") else 0)
         if not (min_a <= len(arg_exprs) <= max_a):
             raise JavNativeCompileError(
                 f"Function '{display_name}' expects {min_a}..{max_a} argument(s), got {len(arg_exprs)}.",
@@ -2298,7 +2392,64 @@ class ASTLowerer:
                 line=line,
                 column=col,
             )
-        arg_slots: list[IRSlot] = [self._lower_expr(a) for a in arg_exprs]
+        arg_slots: list[IRSlot] = []
+        for idx, a in enumerate(arg_exprs):
+            exp_t = spec.param_types[idx] if idx < len(spec.param_types) else None
+            if (
+                exp_t == IRType.CLOSURE
+                and isinstance(a, Identifier)
+                and a.name not in self._vars
+                and a.name in self._local_fn_map
+            ):
+                target_ir = self._local_fn_map[a.name]
+                wrap_name = f"__jav_clwrap_{target_ir}"
+                if not any(f.name == wrap_name for f in self.ir_module.functions):
+                    sig = self._fn_sigs[target_ir]
+                    wrap_fn = IRFunction(
+                        name=wrap_name,
+                        params=[IRSlot(0, "__cl", IRType.CLOSURE)],
+                        return_type=IRType.I64,
+                        is_entry=False,
+                        filename=self.filename,
+                        line=line,
+                    )
+                    wrap_fn.next_slot = 1
+                    wb = BasicBlock(label="entry")
+                    call_ret = wrap_fn.new_slot("__wr", sig.return_type)
+                    wb.instructions.append(
+                        IRInstr(
+                            op=IROp.CALL,
+                            dst=call_ret.index,
+                            args=(),
+                            extra=target_ir,
+                            ir_type=sig.return_type,
+                            line=line,
+                            column=col,
+                        )
+                    )
+                    zero_s = wrap_fn.new_slot("__wz", IRType.I64)
+                    wb.instructions.append(
+                        IRInstr(op=IROp.CONST, dst=zero_s.index, extra=0, ir_type=IRType.I64, line=line, column=col)
+                    )
+                    wb.instructions.append(
+                        IRInstr(op=IROp.RET, args=(zero_s.index,), ir_type=IRType.I64, line=line, column=col)
+                    )
+                    wrap_fn.blocks.append(wb)
+                    self.ir_module.functions.append(wrap_fn)
+                cl_slot = self._cur_fn.new_slot("__cl_fn", IRType.CLOSURE)  # type: ignore[union-attr]
+                self._emit(
+                    IRInstr(
+                        op=IROp.CLOSURE_NEW,
+                        dst=cl_slot.index,
+                        extra=(wrap_name, 0),
+                        ir_type=IRType.CLOSURE,
+                        line=line,
+                        column=col,
+                    )
+                )
+                arg_slots.append(cl_slot)
+            else:
+                arg_slots.append(self._lower_expr(a))
 
         # Supply optional defaults
         if spec.c_symbol == "jav_rt_math_round" and len(arg_slots) == 1:
@@ -2346,6 +2497,75 @@ class ASTLowerer:
             arg_slots.append(self._emit_const(IRType.STR, "", line=line, col=col))
         elif spec.c_symbol == "jav_rt_ws_close" and len(arg_slots) == 1:
             arg_slots.append(self._emit_const(IRType.I64, 1000, line=line, col=col))
+        elif spec.c_symbol == "jav_rt_gui_poll" and len(arg_slots) == 0:
+            arg_slots.append(self._emit_const(IRType.I64, 10, line=line, col=col))
+        elif spec.c_symbol == "jav_rt_gui_create_window":
+            if len(arg_slots) == 1:
+                arg_slots.append(self._emit_const(IRType.I64, 800, line=line, col=col))
+            if len(arg_slots) == 2:
+                arg_slots.append(self._emit_const(IRType.I64, 600, line=line, col=col))
+            if len(arg_slots) == 3:
+                arg_slots.append(self._emit_const(IRType.I64, 1, line=line, col=col))
+        elif spec.c_symbol in (
+            "jav_rt_gui_label", "jav_rt_gui_button", "jav_rt_gui_input", "jav_rt_gui_textarea",
+            "jav_rt_gui_checkbox", "jav_rt_gui_radio", "jav_rt_gui_image", "jav_rt_gui_separator",
+            "jav_rt_gui_menu", "jav_rt_gui_toolbar",
+        ) and len(arg_slots) == 0:
+            arg_slots.append(self._emit_const(IRType.STR, "", line=line, col=col))
+        elif spec.c_symbol in ("jav_rt_gui_slider", "jav_rt_gui_progress"):
+            if len(arg_slots) == 0:
+                arg_slots.append(self._emit_const(IRType.I64, 0, line=line, col=col))
+            if len(arg_slots) == 1:
+                arg_slots.append(self._emit_const(IRType.I64, 100, line=line, col=col))
+        elif spec.c_symbol == "jav_rt_gui_table":
+            if len(arg_slots) == 0:
+                arg_slots.append(self._emit_const(IRType.I64, 0, line=line, col=col))
+            if len(arg_slots) == 1:
+                arg_slots.append(self._emit_const(IRType.I64, 0, line=line, col=col))
+        elif spec.c_symbol == "jav_rt_gui_canvas":
+            if len(arg_slots) == 0:
+                arg_slots.append(self._emit_const(IRType.I64, 400, line=line, col=col))
+            if len(arg_slots) == 1:
+                arg_slots.append(self._emit_const(IRType.I64, 300, line=line, col=col))
+        elif spec.c_symbol == "jav_rt_gui_canvas_clear" and len(arg_slots) == 1:
+            arg_slots.append(self._emit_const(IRType.STR, "#ffffff", line=line, col=col))
+        elif spec.c_symbol == "jav_rt_gui_canvas_line" and len(arg_slots) == 6:
+            arg_slots.append(self._emit_const(IRType.F64, 2.0, line=line, col=col))
+        elif spec.c_symbol == "jav_rt_gui_canvas_text":
+            if len(arg_slots) == 4:
+                arg_slots.append(self._emit_const(IRType.STR, "#111111", line=line, col=col))
+            if len(arg_slots) == 5:
+                arg_slots.append(self._emit_const(IRType.F64, 14.0, line=line, col=col))
+        elif spec.c_symbol in ("jav_rt_gui_vertical", "jav_rt_gui_horizontal", "jav_rt_gui_grid"):
+            if len(arg_slots) == 0:
+                arg_slots.append(self._emit_const(IRType.I64, 8, line=line, col=col))
+            if len(arg_slots) == 1:
+                arg_slots.append(self._emit_const(IRType.I64, 12, line=line, col=col))
+        elif spec.c_symbol == "jav_rt_gui_layout_add" and len(arg_slots) == 2:
+            arg_slots.append(self._emit_const(IRType.I64, 0, line=line, col=col))
+        elif spec.c_symbol == "jav_rt_gui_w_set_accessible" and len(arg_slots) == 3:
+            arg_slots.append(self._emit_const(IRType.STR, "", line=line, col=col))
+        elif spec.c_symbol == "jav_rt_gui_menu_add_action":
+            if len(arg_slots) == 2:
+                arg_slots.append(self._emit_const(IRType.STR, "", line=line, col=col))
+            if len(arg_slots) == 3:
+                arg_slots.append(self._emit_const(IRType.NONE, None, line=line, col=col))
+        elif spec.c_symbol == "jav_rt_gui_toolbar_add_action" and len(arg_slots) == 2:
+            arg_slots.append(self._emit_const(IRType.NONE, None, line=line, col=col))
+        elif spec.c_symbol in ("jav_rt_gui_open_file", "jav_rt_gui_save_file"):
+            if len(arg_slots) == 0:
+                arg_slots.append(self._emit_const(IRType.NONE, None, line=line, col=col))
+            if len(arg_slots) == 1:
+                arg_slots.append(self._emit_const(IRType.STR, "Select File", line=line, col=col))
+            if len(arg_slots) == 2:
+                arg_slots.append(self._emit_const(IRType.STR, "", line=line, col=col))
+        elif spec.c_symbol == "jav_rt_gui_pick_dir":
+            if len(arg_slots) == 0:
+                arg_slots.append(self._emit_const(IRType.NONE, None, line=line, col=col))
+            if len(arg_slots) == 1:
+                arg_slots.append(self._emit_const(IRType.STR, "Select Directory", line=line, col=col))
+        elif spec.c_symbol in ("jav_rt_gui_message", "jav_rt_gui_confirm") and len(arg_slots) == 2:
+            arg_slots.insert(0, self._emit_const(IRType.NONE, None, line=line, col=col))
         elif spec.c_symbol == "jav_rt_ptr_read_text" and len(arg_slots) == 1:
             arg_slots.append(self._emit_const(IRType.I64, 0, line=line, col=col))
         elif spec.c_symbol == "jav_rt_env_get" and len(arg_slots) == 1:
@@ -2472,6 +2692,8 @@ class ASTLowerer:
             self._slot_task_result_type[dst.index] = IRType.STR
         elif spec.c_symbol in ("jav_rt_db_query", "jav_rt_stmt_query"):
             self._slot_list_elem_type[dst.index] = IRType.DICT
+        elif spec.c_symbol == "jav_rt_gui_win_size":
+            self._slot_dict_fields[dst.index] = {"width": IRType.I64, "height": IRType.I64}
 
         # Typed JSON literal inference: `json.parse('{"name": "Javed", "age": 16}')`
         if spec.c_symbol == "jav_rt_json_parse_val" and arg_exprs and isinstance(arg_exprs[0], LiteralExpr) and isinstance(arg_exprs[0].value, str):

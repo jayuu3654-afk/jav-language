@@ -512,7 +512,7 @@ def test_gc_deferred_pressure_and_db_thread_confinement_c_harness(tmp_path: Path
     rt_inc = ROOT / "native" / "runtime" / "include"
     srcs = [
         ROOT / "native" / "runtime" / "src" / n
-        for n in ("jav_rt.c", "jav_stdlib.c", "jav_async.c", "jav_net.c", "jav_sys.c", "jav_thread.c", "jav_net_v13.c", "jav_db_ipc.c")
+        for n in ("jav_rt.c", "jav_stdlib.c", "jav_async.c", "jav_net.c", "jav_sys.c", "jav_thread.c", "jav_net_v13.c", "jav_db_ipc.c", "jav_gui.c")
     ]
     harness = tmp_path / "v13_harness.c"
     harness.write_text(
@@ -536,7 +536,7 @@ static void *db_worker(void *arg) {
 
 int main(void) {
     jav_rt_init();
-    assert(jav_rt_abi_version() == 8);
+    assert(jav_rt_abi_version() == 9);
     assert(jav_rt_gc_deferred() == 0);
 
     jav_rt_worker_enter();
@@ -588,7 +588,7 @@ def test_cli_v13_help_and_version() -> None:
             timeout=15,
         )
 
-    assert "1.3.0" in cli("version").stdout
+    assert "1.4.0" in cli("version").stdout
     for topic in ("net", "websocket", "database", "ipc", "atomic"):
         r = cli("help", topic)
         assert r.returncode == 0, f"help {topic} failed: {r.stderr}"

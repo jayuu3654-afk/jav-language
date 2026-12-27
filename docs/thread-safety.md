@@ -1,4 +1,4 @@
-# JAV v1.3.0 Runtime Thread-Safety Contract (`ABI v8`)
+# JAV v1.4.0 Runtime Thread-Safety Contract (`ABI v9`)
 
 | Subsystem | File(s) | Status | Guarantee |
 |---|---|---|---|
@@ -12,6 +12,8 @@
 | **`thread.mutex` / `semaphore` / `channel`** | `jav_thread.c` | **Thread-safe** | Real `pthread_mutex_t` / `pthread_cond_t`; Sendable-only channels |
 | **`sqlite` / `JavDB` / `JavDBStmt`** | `jav_db_ipc.c` | **Owner-thread confined** | `pthread_equal(db->owner_tid, pthread_self())` enforced (rejects cross-thread use) |
 | **`net` / `websocket` / `ipc`** | `jav_net_v13.c`, `jav_db_ipc.c` | **Thread-confined handles** | Do not share one open socket/pipe/ws concurrently without external mutex |
+| **`gui` windows/widgets/layouts/canvas** | `jav_gui.c`, `jav_gui_qt6.cpp` | **UI-thread confined** | Enforced via `g_ui_thread`; cross-thread mutation raises `GUIThreadError` |
+| **`gui.dispatch()` / `dispatch_after()`** | `jav_gui.c`, `jav_gui_qt6.cpp` | **Thread-safe** | Queued onto Qt6 event loop via `Qt::QueuedConnection` |
 | **Cooperative `async` / `concurrency` sync** | `jav_async.c` | **Thread-confined** | Single-threaded scheduler primitives only |
 | **FFI (`dlopen`/`dlsym`) & `JavPtr`** | `jav_sys.c` | **Requires external sync** | Arbitrary foreign C code runs outside JAV safety guarantees |
 | **`environment.set` (`setenv`)** | `jav_sys.c` | **Not safe concurrently** | POSIX `setenv()` races with concurrent `getenv()` |

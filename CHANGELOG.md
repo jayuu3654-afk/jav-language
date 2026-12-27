@@ -2,6 +2,22 @@
 
 All notable changes to the JAV programming language are documented here.
 
+## [1.4.0] - 2026-12-27
+
+**Native Desktop GUI Framework, Qt 6.8.2 Backend & Application Packaging (`ABI v9`).**
+
+### Added
+- **Backend-Independent GUI Architecture (`native/runtime/include/jav_gui.h`, `native/runtime/src/jav_gui.c`)**: Pure C vtable (`JavGuiBackend`) isolating toolkit code; dynamically loads `libjav_gui_qt6.so` via `dlopen()` so non-GUI binaries link zero Qt libraries. Enforces UI-thread confinement (`GUIThreadError`), destroyed-handle safety, callback retention, and recursion depth limits (`16`).
+- **Native Qt 6.8.2 Backend (`native/runtime/src/jav_gui_qt6.cpp` → `libjav_gui_qt6.so`)**: Zero-`moc` C++17 backend supporting X11 (`xcb`), Wayland, and headless `offscreen` (`QT_QPA_PLATFORM=offscreen`). Tracks live widgets/containers via `QObject::destroyed` to eliminate Qt parent-cascade double-deletes.
+- **Window Management & 17 Native Widgets**: Multi-window creation, resize, min/max/restore/fullscreen, DPI scaling, icon, close/resize/shortcut events; `label`, `button`, `input`, `textarea`, `checkbox`, `radio`, `dropdown`, `slider`, `progress`, `image`, `scroll`, `list`, `table`, `separator`, `tabs`, `menu`, `toolbar`.
+- **Layouts, 2D Canvas, Themes, Dialogs & Accessibility**: `vertical`/`horizontal`/`grid`/`fixed` layouts; `QPainter` 2D vector canvas (`line`, `rect`, `rounded_rect`, `circle`, `text`, `image`, transforms, clipping, `render_png`); `light`/`dark`/`system` themes + QSS styling; file/dir/message/confirm dialogs, clipboard, `notify-send` notifications, accessible name/description/tooltip/focus.
+- **Compiler, Packaging CLI, Examples, Docs, Tests & Benchmarks**: Added `jav gui info|check|package`, `jav help gui`, 7 examples in `examples/gui/`, 11 docs (`docs/v14-architecture.md`, `docs/gui-*.md`), `tests/test_v14_gui.py`, and `benchmarks/benchmark_v14_gui.py`.
+
+### Changed
+- Bumped version to **`1.4.0`** and `JAV_RT_ABI_VERSION` / `JAV_NATIVE_ABI_VERSION` to **`9`** (adds tags `27..30`).
+- Enabled method syntax on **closure-captured handles** (`self._cell_vars`) in `native/lowering/ast_lowering.py` (fixes `status.set_text(...)` inside event callbacks).
+- Auto-wrapped top-level function identifiers passed to `IRType.CLOSURE` stdlib params in `__jav_clwrap_*` IR trampolines.
+
 ## [1.3.0] - 2026-12-27
 
 **Native Networking, TLS, WebSockets, SQLite Databases, IPC & Atomics (`ABI v8`).**

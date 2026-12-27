@@ -361,7 +361,7 @@ def test_native_expect_and_cli_v09(tmp_path: Path) -> None:
             timeout=30,
         )
 
-    assert "1.3.0" in cli("version").stdout
+    assert "1.4.0" in cli("version").stdout
     assert "aarch64-linux-aapcs64" in cli("targets").stdout
     assert "http.get_async" in cli("help", "async").stdout
 

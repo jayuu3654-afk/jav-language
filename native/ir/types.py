@@ -34,6 +34,10 @@ class IRType(str, Enum):
     DB_STMT = "db_stmt" # Native prepared SQL statement (JavDBStmt*)
     IPC_PIPE = "pipe"   # Native POSIX pipe (JavIpcPipe*)
     SHM = "shm"         # Native bounded POSIX shared memory (JavShm*)
+    GUI_WINDOW = "gui_window"  # Backend-independent native window (JavGuiWindow*)
+    GUI_WIDGET = "gui_widget"  # Backend-independent native widget (JavGuiWidget*)
+    GUI_LAYOUT = "gui_layout"  # Backend-independent native layout (JavGuiLayout*)
+    GUI_CANVAS = "gui_canvas"  # Backend-independent native 2D canvas (JavGuiCanvas*)
     NONE = "none"       # Constant 0 representing JAV `nothing`
     VOID = "void"       # Statement / no-return function result
 
@@ -67,6 +71,10 @@ class IRType(str, Enum):
             IRType.DB_STMT,
             IRType.IPC_PIPE,
             IRType.SHM,
+            IRType.GUI_WINDOW,
+            IRType.GUI_WIDGET,
+            IRType.GUI_LAYOUT,
+            IRType.GUI_CANVAS,
         )
 
     def runtime_tag(self) -> int:
@@ -102,6 +110,10 @@ _TAG_MAP: dict[IRType, int] = {
     IRType.DB_STMT: 24,
     IRType.IPC_PIPE: 25,
     IRType.SHM: 26,
+    IRType.GUI_WINDOW: 27,
+    IRType.GUI_WIDGET: 28,
+    IRType.GUI_LAYOUT: 29,
+    IRType.GUI_CANVAS: 30,
     IRType.VOID: 0,
 }
 
@@ -159,6 +171,14 @@ def map_annotation_to_ir(annotation: str | None) -> IRType | None:
         return IRType.IPC_PIPE
     if low in ("shm", "shared_memory"):
         return IRType.SHM
+    if low in ("gui_window", "window"):
+        return IRType.GUI_WINDOW
+    if low in ("gui_widget", "widget"):
+        return IRType.GUI_WIDGET
+    if low in ("gui_layout", "layout"):
+        return IRType.GUI_LAYOUT
+    if low in ("gui_canvas", "canvas"):
+        return IRType.GUI_CANVAS
     if low in ("none", "nothing"):
         return IRType.NONE
     return None

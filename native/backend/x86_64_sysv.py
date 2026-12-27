@@ -156,7 +156,7 @@ class X86_64SysVBackend(NativeBackend):
                     ".globl jav_lib_abi_version",
                     ".type jav_lib_abi_version, @function",
                     "jav_lib_abi_version:",
-                    "    movq $8, %rax",
+                    "    movq $9, %rax",
                     "    ret",
                     ".size jav_lib_abi_version, .-jav_lib_abi_version",
                     "",
@@ -1211,10 +1211,32 @@ class X86_64SysVBackend(NativeBackend):
                 gp_loads.append(("slot", str(args[1])))
                 gp_loads.append(("imm", str(arg_types[1].runtime_tag())))
                 gp_loads.append(("slot", str(args[2])))
-            elif c_sym in ("jav_rt_channel_send", "jav_rt_channel_try_send", "jav_rt_tchan_send"):
+            elif c_sym in (
+                "jav_rt_channel_send",
+                "jav_rt_channel_try_send",
+                "jav_rt_tchan_send",
+                "jav_rt_gui_win_set_content",
+                "jav_rt_gui_scroll_set_child",
+            ):
                 gp_loads.append(("slot", str(args[0])))
                 gp_loads.append(("slot", str(args[1])))
                 gp_loads.append(("imm", str(arg_types[1].runtime_tag())))
+            elif c_sym in ("jav_rt_gui_layout_add", "jav_rt_gui_tabs_add_tab"):
+                gp_loads.append(("slot", str(args[0])))
+                if c_sym == "jav_rt_gui_layout_add":
+                    gp_loads.append(("slot", str(args[1])))
+                    gp_loads.append(("imm", str(arg_types[1].runtime_tag())))
+                    gp_loads.append(("slot", str(args[2])))
+                else:
+                    gp_loads.append(("slot", str(args[1])))
+                    gp_loads.append(("slot", str(args[2])))
+                    gp_loads.append(("imm", str(arg_types[2].runtime_tag())))
+            elif c_sym == "jav_rt_gui_layout_add_grid":
+                gp_loads.append(("slot", str(args[0])))
+                gp_loads.append(("slot", str(args[1])))
+                gp_loads.append(("imm", str(arg_types[1].runtime_tag())))
+                gp_loads.append(("slot", str(args[2])))
+                gp_loads.append(("slot", str(args[3])))
             elif c_sym == "jav_rt_http_post_json":
                 gp_loads.append(("slot", str(args[0])))
                 gp_loads.append(("slot", str(args[1])))

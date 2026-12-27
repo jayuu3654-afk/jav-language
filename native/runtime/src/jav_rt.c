@@ -31,6 +31,7 @@ static int64_t g_live_socket = 0;
 static int64_t g_live_ws = 0;
 static int64_t g_live_db = 0;
 static int64_t g_live_ipc = 0;
+static int64_t g_live_gui = 0;
 static int64_t g_total_allocs = 0;
 static int64_t g_total_frees = 0;
 static int64_t g_peak_allocs = 0;
@@ -84,6 +85,7 @@ static void record_alloc(int64_t tag) {
     else if (tag == JAV_TAG_WS) __atomic_add_fetch(&g_live_ws, 1, __ATOMIC_RELAXED);
     else if (tag == JAV_TAG_DB || tag == JAV_TAG_DB_STMT) __atomic_add_fetch(&g_live_db, 1, __ATOMIC_RELAXED);
     else if (tag == JAV_TAG_IPC_PIPE || tag == JAV_TAG_SHM) __atomic_add_fetch(&g_live_ipc, 1, __ATOMIC_RELAXED);
+    else if (tag >= JAV_TAG_GUI_WINDOW && tag <= JAV_TAG_GUI_CANVAS) __atomic_add_fetch(&g_live_gui, 1, __ATOMIC_RELAXED);
     int64_t peak = __atomic_load_n(&g_peak_allocs, __ATOMIC_RELAXED);
     while (live > peak && !__atomic_compare_exchange_n(&g_peak_allocs, &peak, live, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
 }
@@ -109,6 +111,7 @@ static void record_free(int64_t tag) {
     else if (tag == JAV_TAG_WS) __atomic_sub_fetch(&g_live_ws, 1, __ATOMIC_RELAXED);
     else if (tag == JAV_TAG_DB || tag == JAV_TAG_DB_STMT) __atomic_sub_fetch(&g_live_db, 1, __ATOMIC_RELAXED);
     else if (tag == JAV_TAG_IPC_PIPE || tag == JAV_TAG_SHM) __atomic_sub_fetch(&g_live_ipc, 1, __ATOMIC_RELAXED);
+    else if (tag >= JAV_TAG_GUI_WINDOW && tag <= JAV_TAG_GUI_CANVAS) __atomic_sub_fetch(&g_live_gui, 1, __ATOMIC_RELAXED);
 }
 
 void jav_rt_record_alloc_obj(int64_t tag) { record_alloc(tag); }
@@ -203,7 +206,7 @@ void jav_rt_init(void) {
     g_live_closure = g_live_cell = g_live_task = 0;
     g_live_channel = g_live_mutex = g_live_sem = 0;
     g_live_ptr = g_live_ffi = g_live_thread = g_live_sync = 0;
-    g_live_atomic = g_live_socket = g_live_ws = g_live_db = g_live_ipc = 0;
+    g_live_atomic = g_live_socket = g_live_ws = g_live_db = g_live_ipc = g_live_gui = 0;
     g_active_workers = 0;
     g_gc_deferred = 0;
     g_total_allocs = g_total_frees = g_peak_allocs = 0;
@@ -274,6 +277,7 @@ void jav_rt_gc_print_stats(void) {
 
 void jav_rt_shutdown(void) {
     jav_rt_scheduler_shutdown();
+    jav_rt_gui_shutdown();
     const char *auto_gc = getenv("JAV_RT_AUTO_GC");
     const char *gc_stats_env = getenv("JAV_RT_REPORT_GC_STATS");
     const char *stats_env = getenv("JAV_RT_REPORT_STATS");
@@ -342,6 +346,7 @@ int64_t jav_rt_live_socket(void)  { return __atomic_load_n(&g_live_socket, __ATO
 int64_t jav_rt_live_ws(void)      { return __atomic_load_n(&g_live_ws, __ATOMIC_RELAXED); }
 int64_t jav_rt_live_db(void)      { return __atomic_load_n(&g_live_db, __ATOMIC_RELAXED); }
 int64_t jav_rt_live_ipc(void)     { return __atomic_load_n(&g_live_ipc, __ATOMIC_RELAXED); }
+int64_t jav_rt_live_gui(void)     { return __atomic_load_n(&g_live_gui, __ATOMIC_RELAXED); }
 int64_t jav_rt_gc_deferred(void)  { return __atomic_load_n(&g_gc_deferred, __ATOMIC_RELAXED); }
 int64_t jav_rt_total_allocs(void) { return __atomic_load_n(&g_total_allocs, __ATOMIC_RELAXED); }
 int64_t jav_rt_total_frees(void)  { return __atomic_load_n(&g_total_frees, __ATOMIC_RELAXED); }
@@ -489,6 +494,10 @@ void jav_rt_retain_val(int64_t bits, int64_t tag) {
     else if (tag == JAV_TAG_DB_STMT) jav_rt_db_stmt_retain((JavDBStmt *)(uintptr_t)bits);
     else if (tag == JAV_TAG_IPC_PIPE) jav_rt_pipe_retain((JavIpcPipe *)(uintptr_t)bits);
     else if (tag == JAV_TAG_SHM) jav_rt_shm_retain((JavShm *)(uintptr_t)bits);
+    else if (tag == JAV_TAG_GUI_WINDOW) jav_rt_gui_window_retain((JavGuiWindow *)(uintptr_t)bits);
+    else if (tag == JAV_TAG_GUI_WIDGET) jav_rt_gui_widget_retain((JavGuiWidget *)(uintptr_t)bits);
+    else if (tag == JAV_TAG_GUI_LAYOUT) jav_rt_gui_layout_retain((JavGuiLayout *)(uintptr_t)bits);
+    else if (tag == JAV_TAG_GUI_CANVAS) jav_rt_gui_canvas_retain((JavGuiCanvas *)(uintptr_t)bits);
 }
 
 void jav_rt_release_val(int64_t bits, int64_t tag) {
@@ -516,6 +525,10 @@ void jav_rt_release_val(int64_t bits, int64_t tag) {
     else if (tag == JAV_TAG_DB_STMT) jav_rt_db_stmt_release((JavDBStmt *)(uintptr_t)bits);
     else if (tag == JAV_TAG_IPC_PIPE) jav_rt_pipe_release((JavIpcPipe *)(uintptr_t)bits);
     else if (tag == JAV_TAG_SHM) jav_rt_shm_release((JavShm *)(uintptr_t)bits);
+    else if (tag == JAV_TAG_GUI_WINDOW) jav_rt_gui_window_release((JavGuiWindow *)(uintptr_t)bits);
+    else if (tag == JAV_TAG_GUI_WIDGET) jav_rt_gui_widget_release((JavGuiWidget *)(uintptr_t)bits);
+    else if (tag == JAV_TAG_GUI_LAYOUT) jav_rt_gui_layout_release((JavGuiLayout *)(uintptr_t)bits);
+    else if (tag == JAV_TAG_GUI_CANVAS) jav_rt_gui_canvas_release((JavGuiCanvas *)(uintptr_t)bits);
 }
 
 /* ---------- Strings ---------- */
@@ -640,6 +653,10 @@ static JavStr *format_value_seen(int64_t bits, int64_t tag, int nested, const vo
         case JAV_TAG_DB_STMT:    return jav_rt_str_from_cstr("<db_statement>");
         case JAV_TAG_IPC_PIPE:   return jav_rt_str_from_cstr("<pipe>");
         case JAV_TAG_SHM:        return jav_rt_str_from_cstr("<shared_memory>");
+        case JAV_TAG_GUI_WINDOW: return jav_rt_str_from_cstr("<gui_window>");
+        case JAV_TAG_GUI_WIDGET: return jav_rt_str_from_cstr("<gui_widget>");
+        case JAV_TAG_GUI_LAYOUT: return jav_rt_str_from_cstr("<gui_layout>");
+        case JAV_TAG_GUI_CANVAS: return jav_rt_str_from_cstr("<gui_canvas>");
         default:              return jav_rt_str_from_cstr("unknown");
     }
 }
@@ -728,6 +745,10 @@ JavStr *jav_rt_type_of(int64_t tag) {
         case JAV_TAG_DB_STMT:    return jav_rt_str_from_cstr("db_statement");
         case JAV_TAG_IPC_PIPE:   return jav_rt_str_from_cstr("pipe");
         case JAV_TAG_SHM:        return jav_rt_str_from_cstr("shared_memory");
+        case JAV_TAG_GUI_WINDOW: return jav_rt_str_from_cstr("gui_window");
+        case JAV_TAG_GUI_WIDGET: return jav_rt_str_from_cstr("gui_widget");
+        case JAV_TAG_GUI_LAYOUT: return jav_rt_str_from_cstr("gui_layout");
+        case JAV_TAG_GUI_CANVAS: return jav_rt_str_from_cstr("gui_canvas");
         default:              return jav_rt_str_from_cstr("unknown");
     }
 }

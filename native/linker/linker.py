@@ -18,6 +18,8 @@ _RT_SYS_SRC = _NATIVE_ROOT / "runtime" / "src" / "jav_sys.c"
 _RT_THREAD_SRC = _NATIVE_ROOT / "runtime" / "src" / "jav_thread.c"
 _RT_NET_V13_SRC = _NATIVE_ROOT / "runtime" / "src" / "jav_net_v13.c"
 _RT_DB_IPC_SRC = _NATIVE_ROOT / "runtime" / "src" / "jav_db_ipc.c"
+_RT_GUI_SRC = _NATIVE_ROOT / "runtime" / "src" / "jav_gui.c"
+_RT_GUI_QT6_SRC = _NATIVE_ROOT / "runtime" / "src" / "jav_gui_qt6.cpp"
 _RT_SOURCES = (
     _RT_SRC,
     _RT_STDLIB_SRC,
@@ -27,6 +29,7 @@ _RT_SOURCES = (
     _RT_THREAD_SRC,
     _RT_NET_V13_SRC,
     _RT_DB_IPC_SRC,
+    _RT_GUI_SRC,
 )
 _RT_BUILD_DIR = _NATIVE_ROOT / "runtime" / "build"
 
@@ -63,6 +66,7 @@ def ensure_native_runtime(
     src_mtime = max(
         *(s.stat().st_mtime for s in _RT_SOURCES),
         (_RT_INCLUDE / "jav_rt.h").stat().st_mtime,
+        (_RT_INCLUDE / "jav_gui.h").stat().st_mtime,
         (_RT_INCLUDE / "jav_platform.h").stat().st_mtime,
     )
     if rt_lib.is_file() and rt_lib.stat().st_mtime >= src_mtime:
@@ -103,6 +107,43 @@ def ensure_native_runtime(
         raise JavLinkError(f"Failed to archive native runtime:\n{proc.stderr.strip()}")
 
     return rt_lib
+
+
+def ensure_gui_backend() -> Path | None:
+    """Compile `jav_gui_qt6.cpp` into `native/runtime/build/libjav_gui_qt6.so` if Qt6 dev headers exist."""
+    gxx_bin = shutil.which("g++")
+    qt_inc = Path("/usr/include/x86_64-linux-gnu/qt6")
+    if not gxx_bin or not (qt_inc / "QtWidgets" / "QApplication").is_file():
+        return None
+    _RT_BUILD_DIR.mkdir(parents=True, exist_ok=True)
+    out_so = _RT_BUILD_DIR / "libjav_gui_qt6.so"
+    src_mtime = max(_RT_GUI_QT6_SRC.stat().st_mtime, (_RT_INCLUDE / "jav_gui.h").stat().st_mtime)
+    if out_so.is_file() and out_so.stat().st_mtime >= src_mtime:
+        return out_so
+    cmd = [
+        gxx_bin,
+        "-std=c++17",
+        "-O2",
+        "-fPIC",
+        "-shared",
+        "-Wall",
+        "-Wextra",
+        f"-I{_RT_INCLUDE}",
+        f"-I{qt_inc}",
+        f"-I{qt_inc / 'QtCore'}",
+        f"-I{qt_inc / 'QtGui'}",
+        f"-I{qt_inc / 'QtWidgets'}",
+        "-o",
+        str(out_so),
+        str(_RT_GUI_QT6_SRC),
+        "-lQt6Widgets",
+        "-lQt6Gui",
+        "-lQt6Core",
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    if proc.returncode != 0:
+        raise JavLinkError(f"Failed to build Qt6 GUI backend (libjav_gui_qt6.so):\n{proc.stderr.strip()}")
+    return out_so
 
 
 def link_executable(

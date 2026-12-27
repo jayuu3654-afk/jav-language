@@ -475,7 +475,7 @@ _COMMAND_HELP: dict[str, str] = {
         "Remove an installed package from jav_packages/, jav.toml, and jav.lock.json."
     ),
     "thread": (
-        "Native OS threading (`import thread`, POSIX pthreads, ABI v8):\n"
+        "Native OS threading (`import thread`, POSIX pthreads, ABI v9):\n"
         "  set h to thread.spawn(worker)\n"
         "  thread.join(h)\n"
         "  set m to thread.mutex()      # OS mutex (distinct from cooperative async mutex)\n"
@@ -524,6 +524,16 @@ _COMMAND_HELP: dict[str, str] = {
         "  c.add(1) / c.sub(1) / c.load() / c.store(10)\n"
         "  c.exchange(5) / c.compare_exchange(5, 9)\n"
         "Safe to share directly across OS threads spawned via thread.spawn."
+    ),
+    "gui": (
+        "Native Desktop GUI Framework (`import gui`, Qt 6.8.2 backend, ABI v9):\n"
+        "  jav gui info              Show GUI backend, Qt version, display & plugins\n"
+        "  jav gui check             Verify native GUI backend compiles & loads\n"
+        "  jav gui package <app.jav> Build native executable + Linux Desktop App Bundle\n"
+        "Example:\n"
+        "  jav run examples/gui/hello_world.jav --engine native\n"
+        "  jav build examples/gui/desktop_app.jav -o my_app\n"
+        "  jav gui package examples/gui/desktop_app.jav --name MyApp"
     ),
 }
 
@@ -1058,6 +1068,9 @@ def main(argv: list[str] | None = None) -> int:
             emit_asm_only=emit_asm_only,
         )
 
+    if command == "gui":
+        return cmd_gui(rest, debug=debug, opt_level=opt_level)
+
     if command == "repl":
         return start_repl(debug=debug)
 
@@ -1202,6 +1215,119 @@ def main(argv: list[str] | None = None) -> int:
         f"Error: Unknown command '{command}'.\n\nSuggestion: Run 'jav help' to see available commands.",
         file=sys.stderr,
     )
+    return 1
+
+
+def cmd_gui(args: list[str], *, debug: bool = False, opt_level: int = 1) -> int:
+    """Handle `jav gui info | check | package <file.jav> [--name N] [--icon P] [--out DIR]`."""
+    import json as _json
+    import os as _os
+    import shutil as _shutil
+    import subprocess as _sp
+
+    if not args or args[0] in ("info", "check"):
+        from native.linker import ensure_gui_backend
+
+        sub = args[0] if args else "info"
+        so = ensure_gui_backend()
+        plugins_dir = Path("/usr/lib/x86_64-linux-gnu/qt6/plugins/platforms")
+        plugins = sorted(p.name for p in plugins_dir.glob("*.so")) if plugins_dir.is_dir() else []
+        display = _os.environ.get("DISPLAY") or "<unset>"
+        wayland = _os.environ.get("WAYLAND_DISPLAY") or "<unset>"
+        qt_ver = "unknown"
+        qcfg = Path("/usr/include/x86_64-linux-gnu/qt6/QtCore/qconfig.h")
+        if qcfg.is_file():
+            for ln in qcfg.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if "QT_VERSION_STR" in ln:
+                    qt_ver = ln.split('"')[1] if '"' in ln else qt_ver
+                    break
+        print(f"JAV Native GUI Runtime (ABI v9):")
+        print(f"  backend:    {'qt6' if so else 'unavailable'}")
+        print(f"  qt_version: {qt_ver}")
+        print(f"  library:    {so if so else '<not built>'}")
+        print(f"  DISPLAY:    {display}")
+        print(f"  WAYLAND:    {wayland}")
+        print(f"  platforms:  {', '.join(plugins) if plugins else '<none>'}")
+        print(f"  headless:   {'yes (QT_QPA_PLATFORM=offscreen)' if 'libqoffscreen.so' in plugins else 'no'}")
+        print(f"  packager:   Linux desktop bundle (AppImage requires external appimagetool)")
+        if sub == "check" and not so:
+            print("Error: Native GUI backend (libjav_gui_qt6.so) is unavailable.", file=sys.stderr)
+            return 1
+        return 0
+
+    if args[0] == "package":
+        rem = args[1:]
+        if not rem:
+            print("Error: Missing .jav file for 'jav gui package'.\nUsage: jav gui package app.jav [--name MyApp] [--icon icon.svg] [--out dist/]", file=sys.stderr)
+            return 1
+        src_path = Path(_resolve_jav_path(rem[0]))
+        if not src_path.is_file():
+            print(f"Error: File not found: {src_path}", file=sys.stderr)
+            return 1
+        app_name, rem2 = _extract_flag_value(rem[1:], "--name")
+        icon_path, rem3 = _extract_flag_value(rem2, "--icon")
+        out_dir_str, _ = _extract_flag_value(rem3, "--out")
+        slug = (app_name or src_path.stem).strip().replace(" ", "_").lower()
+        display_name = app_name or src_path.stem
+        bundle_dir = Path(out_dir_str) if out_dir_str else Path("dist") / slug
+        bin_dir = bundle_dir / "bin"
+        apps_dir = bundle_dir / "share" / "applications"
+        icons_dir = bundle_dir / "share" / "icons"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        apps_dir.mkdir(parents=True, exist_ok=True)
+
+        from native.executable import compile_to_native
+        from native.linker import ensure_gui_backend
+
+        gui_so = ensure_gui_backend()
+        exe_out = bin_dir / slug
+        res = compile_to_native(src_path, output_path=exe_out, opt_level=opt_level, debug=debug)
+        if gui_so and gui_so.is_file():
+            _shutil.copy2(gui_so, bin_dir / gui_so.name)
+        icon_entry = ""
+        if icon_path:
+            ic_p = Path(icon_path)
+            if not ic_p.is_file():
+                print(f"Error: Icon file not found: {ic_p}", file=sys.stderr)
+                return 1
+            icons_dir.mkdir(parents=True, exist_ok=True)
+            dst_ic = icons_dir / ic_p.name
+            _shutil.copy2(ic_p, dst_ic)
+            icon_entry = f"Icon={dst_ic.resolve()}\n"
+        res_src = src_path.parent / "resources"
+        if res_src.is_dir():
+            _shutil.copytree(res_src, bundle_dir / "resources", dirs_exist_ok=True)
+
+        desktop_file = apps_dir / f"{slug}.desktop"
+        desktop_file.write_text(
+            f"[Desktop Entry]\nType=Application\nName={display_name}\n"
+            f"Exec={exe_out.resolve()}\n{icon_entry}Terminal=false\nCategories=Utility;\n",
+            encoding="utf-8",
+        )
+        ldd_out = ""
+        if _shutil.which("ldd"):
+            ldd_proc = _sp.run(["ldd", str(exe_out)], capture_output=True, text=True, timeout=15)
+            ldd_out = ldd_proc.stdout.strip()
+        manifest = {
+            "name": display_name,
+            "slug": slug,
+            "executable": str(exe_out.resolve()),
+            "desktop_entry": str(desktop_file.resolve()),
+            "gui_backend": gui_so.name if gui_so else None,
+            "target": res.target_triple,
+            "abi_version": res.abi_version,
+            "size_bytes": res.size_bytes,
+            "ldd": ldd_out.splitlines(),
+            "format": "linux-desktop-bundle",
+        }
+        (bundle_dir / "manifest.json").write_text(_json.dumps(manifest, indent=2), encoding="utf-8")
+        print(f"Packaged JAV Desktop App Bundle: {bundle_dir}")
+        print(f"  executable: {exe_out}")
+        print(f"  desktop:    {desktop_file}")
+        print(f"  manifest:   {bundle_dir / 'manifest.json'}")
+        return 0
+
+    print(f"Error: Unknown 'jav gui' subcommand '{args[0]}'. Expected: info, check, or package.", file=sys.stderr)
     return 1
 
 

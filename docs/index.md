@@ -1,6 +1,6 @@
-# JAV v1.3.0 Documentation
+# JAV v1.4.0 Documentation
 
-Welcome to the official documentation for the **JAV Programming Language (`v1.3.0`, ABI v8)**.
+Welcome to the official documentation for the **JAV Programming Language (`v1.4.0`, ABI v9)**.
 
 ## Core Reference
 
@@ -50,3 +50,14 @@ Welcome to the official documentation for the **JAV Programming Language (`v1.3.
 37. [IPC (`import ipc`)](ipc.md) — Unix sockets, POSIX pipes & bounded shared memory
 38. [Atomic Operations (`import atomic`)](atomic-operations.md) — `seq_cst` `atomic.i64`
 39. [GC Thread Coordination](gc-thread-coordination.md) — active-worker deferral & pressure metrics
+40. [v1.4.0 GUI Architecture](v14-architecture.md) — Qt 6.8.2 backend evaluation & ABI v9 design
+41. [GUI API Reference](gui-api.md) — complete `import gui` API overview
+42. [GUI Windows](gui-windows.md) — multi-window lifecycle & DPI scaling
+43. [GUI Widgets](gui-widgets.md) — all 17 native widgets & parent-cascade safety
+44. [GUI Layouts](gui-layouts.md) — vertical, horizontal, grid & fixed layouts
+45. [GUI Events](gui-events.md) — closures, callbacks & recursion guard
+46. [GUI Thread Safety](gui-thread-safety.md) — UI-thread guard & `gui.dispatch()`
+47. [GUI Drawing](gui-drawing.md) — 2D `QPainter` canvas & PNG export
+48. [GUI Theming](gui-theming.md) — light/dark/system themes & QSS styling
+49. [GUI Packaging](gui-packaging.md) — `jav gui package` Linux desktop app bundles
+50. [GUI Accessibility](gui-accessibility.md) — accessible metadata & honest Qt6 role limits

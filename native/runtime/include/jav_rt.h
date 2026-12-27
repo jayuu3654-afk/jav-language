@@ -4,25 +4,20 @@
 #include <stdint.h>
 
 /*
- * JAV Native Runtime ABI v8 (JAV v1.3.0)
+ * JAV Native Runtime ABI v9 (JAV v1.4.0)
  *
  * Stable C ABI called by machine code emitted from JAV's x86-64 and ARM64 backends.
  * Zero Python dependencies.
  *
- * Changes from ABI v7 -> v8:
- * - Adds GC deferral pressure counter (`jav_rt_gc_deferred()`).
- * - Adds seq_cst atomic 64-bit integer handle (`JAV_TAG_ATOMIC_I64 = 20`, sendable).
- * - Adds native POSIX networking + OpenSSL 3 TLS + Linux epoll async networking:
- *   JAV_TAG_SOCKET = 21 (JavSocket*).
- * - Adds RFC 6455 WebSocket client/server-upgrade (`JAV_TAG_WS = 22`, JavWebSocket*).
- * - Adds Database abstraction + native SQLite3 driver (via dlopen libsqlite3.so.0)
- *   + PostgreSQL interface stub: JAV_TAG_DB = 23 (JavDB*), JAV_TAG_DB_STMT = 24 (JavDBStmt*).
- * - Adds IPC (Unix domain sockets, POSIX pipes, bounded POSIX shared memory):
- *   JAV_TAG_IPC_PIPE = 25 (JavIpcPipe*), JAV_TAG_SHM = 26 (JavShm*).
- * - Links `-lrt` in addition to `-pthread -lm -lssl -lcrypto -ldl`.
+ * Changes from ABI v8 -> v9:
+ * - Adds backend-independent native GUI handles (Qt 6.8.2 backend loaded dynamically
+ *   from libjav_gui_qt6.so; non-GUI executables link zero Qt libraries):
+ *   JAV_TAG_GUI_WINDOW = 27 (JavGuiWindow*), JAV_TAG_GUI_WIDGET = 28 (JavGuiWidget*),
+ *   JAV_TAG_GUI_LAYOUT = 29 (JavGuiLayout*), JAV_TAG_GUI_CANVAS = 30 (JavGuiCanvas*).
+ * - All existing tags 0..26 and non-GUI link flags remain unchanged.
  */
 
-#define JAV_RT_ABI_VERSION 8
+#define JAV_RT_ABI_VERSION 9
 
 #define JAV_TAG_NONE    0
 #define JAV_TAG_BOOL    1
@@ -51,6 +46,10 @@
 #define JAV_TAG_DB_STMT    24
 #define JAV_TAG_IPC_PIPE   25
 #define JAV_TAG_SHM        26
+#define JAV_TAG_GUI_WINDOW 27
+#define JAV_TAG_GUI_WIDGET 28
+#define JAV_TAG_GUI_LAYOUT 29
+#define JAV_TAG_GUI_CANVAS 30
 
 #define JAV_PTR_BORROWED 0
 #define JAV_PTR_OWNED    1
@@ -233,6 +232,10 @@ typedef struct JavDB JavDB;
 typedef struct JavDBStmt JavDBStmt;
 typedef struct JavIpcPipe JavIpcPipe;
 typedef struct JavShm JavShm;
+typedef struct JavGuiWindow JavGuiWindow;
+typedef struct JavGuiWidget JavGuiWidget;
+typedef struct JavGuiLayout JavGuiLayout;
+typedef struct JavGuiCanvas JavGuiCanvas;
 
 typedef struct JavGCStats {
     int64_t enabled;
@@ -266,6 +269,7 @@ int64_t    jav_rt_live_socket(void);
 int64_t    jav_rt_live_ws(void);
 int64_t    jav_rt_live_db(void);
 int64_t    jav_rt_live_ipc(void);
+int64_t    jav_rt_live_gui(void);
 int64_t    jav_rt_gc_deferred(void);
 int64_t    jav_rt_total_allocs(void);
 int64_t    jav_rt_total_frees(void);
@@ -675,6 +679,148 @@ int64_t     jav_rt_shm_write_text(JavShm *s, int64_t offset, JavStr *text, const
 JavStr     *jav_rt_shm_read_text(JavShm *s, int64_t offset, int64_t max_len, const char *filename, int64_t line);
 int64_t     jav_rt_shm_close(JavShm *s);
 int64_t     jav_rt_shm_unlink(JavStr *name, const char *filename, int64_t line);
+
+/* Native Backend-Independent GUI Framework (jav_gui.c + libjav_gui_qt6.so, ABI v9) */
+void          jav_rt_gui_shutdown(void);
+JavGuiWindow *jav_rt_gui_window_retain(JavGuiWindow *w);
+void          jav_rt_gui_window_release(JavGuiWindow *w);
+JavGuiWidget *jav_rt_gui_widget_retain(JavGuiWidget *w);
+void          jav_rt_gui_widget_release(JavGuiWidget *w);
+JavGuiLayout *jav_rt_gui_layout_retain(JavGuiLayout *l);
+void          jav_rt_gui_layout_release(JavGuiLayout *l);
+JavGuiCanvas *jav_rt_gui_canvas_retain(JavGuiCanvas *c);
+void          jav_rt_gui_canvas_release(JavGuiCanvas *c);
+
+int64_t       jav_rt_gui_init(const char *filename, int64_t line);
+int64_t       jav_rt_gui_run(const char *filename, int64_t line);
+int64_t       jav_rt_gui_poll(int64_t max_ms, const char *filename, int64_t line);
+int64_t       jav_rt_gui_quit(void);
+JavStr       *jav_rt_gui_backend_name(const char *filename, int64_t line);
+JavStr       *jav_rt_gui_backend_version(const char *filename, int64_t line);
+JavStr       *jav_rt_gui_platform(const char *filename, int64_t line);
+int64_t       jav_rt_gui_set_theme(JavStr *theme, const char *filename, int64_t line);
+int64_t       jav_rt_gui_dispatch(JavClosure *fn, const char *filename, int64_t line);
+int64_t       jav_rt_gui_dispatch_after(int64_t delay_ms, JavClosure *fn, const char *filename, int64_t line);
+int64_t       jav_rt_gui_pending_dispatches(void);
+int64_t       jav_rt_gui_is_ui_thread(void);
+
+JavGuiWindow *jav_rt_gui_create_window(JavStr *title, int64_t width, int64_t height, int64_t resizable, const char *filename, int64_t line);
+int64_t       jav_rt_gui_win_show(JavGuiWindow *w, const char *filename, int64_t line);
+int64_t       jav_rt_gui_win_hide(JavGuiWindow *w, const char *filename, int64_t line);
+int64_t       jav_rt_gui_win_close(JavGuiWindow *w, const char *filename, int64_t line);
+int64_t       jav_rt_gui_win_destroy(JavGuiWindow *w, const char *filename, int64_t line);
+int64_t       jav_rt_gui_win_set_title(JavGuiWindow *w, JavStr *title, const char *filename, int64_t line);
+JavStr       *jav_rt_gui_win_get_title(JavGuiWindow *w, const char *filename, int64_t line);
+int64_t       jav_rt_gui_win_resize(JavGuiWindow *w, int64_t width, int64_t height, const char *filename, int64_t line);
+JavDict      *jav_rt_gui_win_size(JavGuiWindow *w, const char *filename, int64_t line);
+int64_t       jav_rt_gui_win_set_min_size(JavGuiWindow *w, int64_t width, int64_t height, const char *filename, int64_t line);
+int64_t       jav_rt_gui_win_set_max_size(JavGuiWindow *w, int64_t width, int64_t height, const char *filename, int64_t line);
+int64_t       jav_rt_gui_win_minimize(JavGuiWindow *w, const char *filename, int64_t line);
+int64_t       jav_rt_gui_win_maximize(JavGuiWindow *w, const char *filename, int64_t line);
+int64_t       jav_rt_gui_win_restore(JavGuiWindow *w, const char *filename, int64_t line);
+int64_t       jav_rt_gui_win_fullscreen(JavGuiWindow *w, int64_t enable, const char *filename, int64_t line);
+int64_t       jav_rt_gui_win_is_visible(JavGuiWindow *w);
+double        jav_rt_gui_win_dpi_scale(JavGuiWindow *w, const char *filename, int64_t line);
+int64_t       jav_rt_gui_win_set_icon(JavGuiWindow *w, JavStr *path, const char *filename, int64_t line);
+int64_t       jav_rt_gui_win_set_content(JavGuiWindow *w, int64_t child_bits, int64_t child_tag, const char *filename, int64_t line);
+int64_t       jav_rt_gui_win_on_close(JavGuiWindow *w, JavClosure *cb, const char *filename, int64_t line);
+int64_t       jav_rt_gui_win_on_resize(JavGuiWindow *w, JavClosure *cb, const char *filename, int64_t line);
+int64_t       jav_rt_gui_win_shortcut(JavGuiWindow *w, JavStr *key_seq, JavClosure *cb, const char *filename, int64_t line);
+int64_t       jav_rt_gui_win_add_menu(JavGuiWindow *w, JavGuiWidget *menu, const char *filename, int64_t line);
+int64_t       jav_rt_gui_win_add_toolbar(JavGuiWindow *w, JavGuiWidget *tb, const char *filename, int64_t line);
+
+JavGuiWidget *jav_rt_gui_label(JavStr *text, const char *filename, int64_t line);
+JavGuiWidget *jav_rt_gui_button(JavStr *text, const char *filename, int64_t line);
+JavGuiWidget *jav_rt_gui_input(JavStr *placeholder, const char *filename, int64_t line);
+JavGuiWidget *jav_rt_gui_textarea(JavStr *text, const char *filename, int64_t line);
+JavGuiWidget *jav_rt_gui_checkbox(JavStr *text, const char *filename, int64_t line);
+JavGuiWidget *jav_rt_gui_radio(JavStr *text, const char *filename, int64_t line);
+JavGuiWidget *jav_rt_gui_dropdown(const char *filename, int64_t line);
+JavGuiWidget *jav_rt_gui_slider(int64_t min_v, int64_t max_v, const char *filename, int64_t line);
+JavGuiWidget *jav_rt_gui_progress(int64_t min_v, int64_t max_v, const char *filename, int64_t line);
+JavGuiWidget *jav_rt_gui_image(JavStr *path, const char *filename, int64_t line);
+JavGuiWidget *jav_rt_gui_scroll(const char *filename, int64_t line);
+JavGuiWidget *jav_rt_gui_list(const char *filename, int64_t line);
+JavGuiWidget *jav_rt_gui_table(int64_t rows, int64_t cols, const char *filename, int64_t line);
+JavGuiWidget *jav_rt_gui_separator(JavStr *orient, const char *filename, int64_t line);
+JavGuiWidget *jav_rt_gui_tabs(const char *filename, int64_t line);
+JavGuiWidget *jav_rt_gui_menu(JavStr *title, const char *filename, int64_t line);
+JavGuiWidget *jav_rt_gui_toolbar(JavStr *title, const char *filename, int64_t line);
+
+int64_t       jav_rt_gui_w_destroy(JavGuiWidget *w, const char *filename, int64_t line);
+int64_t       jav_rt_gui_w_set_text(JavGuiWidget *w, JavStr *text, const char *filename, int64_t line);
+JavStr       *jav_rt_gui_w_get_text(JavGuiWidget *w, const char *filename, int64_t line);
+int64_t       jav_rt_gui_w_set_enabled(JavGuiWidget *w, int64_t en, const char *filename, int64_t line);
+int64_t       jav_rt_gui_w_is_enabled(JavGuiWidget *w, const char *filename, int64_t line);
+int64_t       jav_rt_gui_w_set_visible(JavGuiWidget *w, int64_t vis, const char *filename, int64_t line);
+int64_t       jav_rt_gui_w_set_checked(JavGuiWidget *w, int64_t chk, const char *filename, int64_t line);
+int64_t       jav_rt_gui_w_is_checked(JavGuiWidget *w, const char *filename, int64_t line);
+int64_t       jav_rt_gui_w_set_value(JavGuiWidget *w, int64_t val, const char *filename, int64_t line);
+int64_t       jav_rt_gui_w_get_value(JavGuiWidget *w, const char *filename, int64_t line);
+int64_t       jav_rt_gui_w_set_range(JavGuiWidget *w, int64_t min_v, int64_t max_v, const char *filename, int64_t line);
+int64_t       jav_rt_gui_w_set_min_size(JavGuiWidget *w, int64_t mw, int64_t mh, const char *filename, int64_t line);
+int64_t       jav_rt_gui_w_set_max_size(JavGuiWidget *w, int64_t mw, int64_t mh, const char *filename, int64_t line);
+int64_t       jav_rt_gui_w_set_tooltip(JavGuiWidget *w, JavStr *tip, const char *filename, int64_t line);
+int64_t       jav_rt_gui_w_focus(JavGuiWidget *w, const char *filename, int64_t line);
+int64_t       jav_rt_gui_w_set_style(JavGuiWidget *w, JavStr *css, const char *filename, int64_t line);
+int64_t       jav_rt_gui_w_set_accessible(JavGuiWidget *w, JavStr *name, JavStr *desc, JavStr *role, const char *filename, int64_t line);
+int64_t       jav_rt_gui_w_on_click(JavGuiWidget *w, JavClosure *cb, const char *filename, int64_t line);
+int64_t       jav_rt_gui_w_on_change(JavGuiWidget *w, JavClosure *cb, const char *filename, int64_t line);
+int64_t       jav_rt_gui_w_on_key_press(JavGuiWidget *w, JavClosure *cb, const char *filename, int64_t line);
+int64_t       jav_rt_gui_w_on_key_release(JavGuiWidget *w, JavClosure *cb, const char *filename, int64_t line);
+int64_t       jav_rt_gui_w_on_mouse_press(JavGuiWidget *w, JavClosure *cb, const char *filename, int64_t line);
+int64_t       jav_rt_gui_w_on_mouse_release(JavGuiWidget *w, JavClosure *cb, const char *filename, int64_t line);
+int64_t       jav_rt_gui_w_on_focus(JavGuiWidget *w, JavClosure *cb, const char *filename, int64_t line);
+int64_t       jav_rt_gui_w_on_blur(JavGuiWidget *w, JavClosure *cb, const char *filename, int64_t line);
+int64_t       jav_rt_gui_w_emit_click(JavGuiWidget *w, const char *filename, int64_t line);
+int64_t       jav_rt_gui_w_add_item(JavGuiWidget *w, JavStr *item, const char *filename, int64_t line);
+int64_t       jav_rt_gui_w_clear_items(JavGuiWidget *w, const char *filename, int64_t line);
+int64_t       jav_rt_gui_w_item_count(JavGuiWidget *w, const char *filename, int64_t line);
+int64_t       jav_rt_gui_w_set_selected(JavGuiWidget *w, int64_t idx, const char *filename, int64_t line);
+int64_t       jav_rt_gui_w_get_selected(JavGuiWidget *w, const char *filename, int64_t line);
+int64_t       jav_rt_gui_table_set_header(JavGuiWidget *w, int64_t col, JavStr *text, const char *filename, int64_t line);
+int64_t       jav_rt_gui_table_set_cell(JavGuiWidget *w, int64_t row, int64_t col, JavStr *text, const char *filename, int64_t line);
+JavStr       *jav_rt_gui_table_get_cell(JavGuiWidget *w, int64_t row, int64_t col, const char *filename, int64_t line);
+int64_t       jav_rt_gui_scroll_set_child(JavGuiWidget *sw, int64_t child_bits, int64_t child_tag, const char *filename, int64_t line);
+int64_t       jav_rt_gui_tabs_add_tab(JavGuiWidget *tw, JavStr *title, int64_t child_bits, int64_t child_tag, const char *filename, int64_t line);
+int64_t       jav_rt_gui_menu_add_action(JavGuiWidget *mw, JavStr *title, JavStr *shortcut, JavClosure *cb, const char *filename, int64_t line);
+int64_t       jav_rt_gui_toolbar_add_action(JavGuiWidget *tb, JavStr *title, JavClosure *cb, const char *filename, int64_t line);
+int64_t       jav_rt_gui_set_tab_order(JavGuiWidget *a, JavGuiWidget *b, const char *filename, int64_t line);
+
+JavGuiLayout *jav_rt_gui_vertical(int64_t spacing, int64_t padding, const char *filename, int64_t line);
+JavGuiLayout *jav_rt_gui_horizontal(int64_t spacing, int64_t padding, const char *filename, int64_t line);
+JavGuiLayout *jav_rt_gui_grid(int64_t spacing, int64_t padding, const char *filename, int64_t line);
+JavGuiLayout *jav_rt_gui_fixed(const char *filename, int64_t line);
+int64_t       jav_rt_gui_layout_add(JavGuiLayout *l, int64_t child_bits, int64_t child_tag, int64_t stretch, const char *filename, int64_t line);
+int64_t       jav_rt_gui_layout_add_grid(JavGuiLayout *l, int64_t child_bits, int64_t child_tag, int64_t row, int64_t col, const char *filename, int64_t line);
+int64_t       jav_rt_gui_layout_place(JavGuiLayout *l, JavGuiWidget *w, int64_t x, int64_t y, int64_t width, int64_t height, const char *filename, int64_t line);
+int64_t       jav_rt_gui_layout_set_margins(JavGuiLayout *l, int64_t left, int64_t top, int64_t right, int64_t bottom, const char *filename, int64_t line);
+int64_t       jav_rt_gui_layout_set_spacing(JavGuiLayout *l, int64_t spacing, const char *filename, int64_t line);
+
+JavGuiCanvas *jav_rt_gui_canvas(int64_t width, int64_t height, const char *filename, int64_t line);
+int64_t       jav_rt_gui_canvas_clear(JavGuiCanvas *c, JavStr *color, const char *filename, int64_t line);
+int64_t       jav_rt_gui_canvas_line(JavGuiCanvas *c, double x1, double y1, double x2, double y2, JavStr *color, double width, const char *filename, int64_t line);
+int64_t       jav_rt_gui_canvas_rect(JavGuiCanvas *c, double x, double y, double w, double h, JavStr *color, const char *filename, int64_t line);
+int64_t       jav_rt_gui_canvas_rounded_rect(JavGuiCanvas *c, double x, double y, double w, double h, double r, JavStr *color, const char *filename, int64_t line);
+int64_t       jav_rt_gui_canvas_circle(JavGuiCanvas *c, double cx, double cy, double r, JavStr *color, const char *filename, int64_t line);
+int64_t       jav_rt_gui_canvas_text(JavGuiCanvas *c, JavStr *text, double x, double y, JavStr *color, double size, const char *filename, int64_t line);
+int64_t       jav_rt_gui_canvas_image(JavGuiCanvas *c, JavStr *path, double x, double y, double w, double h, const char *filename, int64_t line);
+int64_t       jav_rt_gui_canvas_save(JavGuiCanvas *c, const char *filename, int64_t line);
+int64_t       jav_rt_gui_canvas_restore(JavGuiCanvas *c, const char *filename, int64_t line);
+int64_t       jav_rt_gui_canvas_translate(JavGuiCanvas *c, double dx, double dy, const char *filename, int64_t line);
+int64_t       jav_rt_gui_canvas_rotate(JavGuiCanvas *c, double deg, const char *filename, int64_t line);
+int64_t       jav_rt_gui_canvas_scale(JavGuiCanvas *c, double sx, double sy, const char *filename, int64_t line);
+int64_t       jav_rt_gui_canvas_clip(JavGuiCanvas *c, double x, double y, double w, double h, const char *filename, int64_t line);
+int64_t       jav_rt_gui_canvas_render_png(JavGuiCanvas *c, JavStr *path, const char *filename, int64_t line);
+
+JavStr       *jav_rt_gui_open_file(JavGuiWindow *parent, JavStr *title, JavStr *filter, const char *filename, int64_t line);
+JavStr       *jav_rt_gui_save_file(JavGuiWindow *parent, JavStr *title, JavStr *filter, const char *filename, int64_t line);
+JavStr       *jav_rt_gui_pick_dir(JavGuiWindow *parent, JavStr *title, const char *filename, int64_t line);
+int64_t       jav_rt_gui_message(JavGuiWindow *parent, JavStr *title, JavStr *text, const char *filename, int64_t line);
+int64_t       jav_rt_gui_confirm(JavGuiWindow *parent, JavStr *title, JavStr *text, const char *filename, int64_t line);
+int64_t       jav_rt_gui_clipboard_set(JavStr *text, const char *filename, int64_t line);
+JavStr       *jav_rt_gui_clipboard_get(const char *filename, int64_t line);
+int64_t       jav_rt_gui_notify(JavStr *title, JavStr *body, const char *filename, int64_t line);
 
 /* Native expect assertions */
 void jav_rt_expect_eq(int64_t a_bits, int64_t a_tag, int64_t b_bits, int64_t b_tag, const char *filename, int64_t line);
