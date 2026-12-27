@@ -2046,25 +2046,91 @@ class ASTLowerer:
                         column=col,
                     )
                 return self._emit_stdlib_call_ir(spec, expr.arguments, f"{std_mod}.{fn_name}", line, col)
-            # Support method syntax on native thread sync handles: lock.acquire(), ch.send(v), etc.
-            if alias in self._vars and self._vars[alias].ir_type in (IRType.TMUTEX, IRType.TSEM, IRType.TCHAN):
+            # Support method syntax on native thread sync, atomic, net, websocket, db, and ipc handles.
+            if alias in self._vars and self._vars[alias].ir_type in (
+                IRType.TMUTEX,
+                IRType.TSEM,
+                IRType.TCHAN,
+                IRType.ATOMIC_I64,
+                IRType.SOCKET,
+                IRType.WS,
+                IRType.DB,
+                IRType.DB_STMT,
+                IRType.IPC_PIPE,
+                IRType.SHM,
+            ):
                 recv_t = self._vars[alias].ir_type
-                method_map: dict[tuple[IRType, str], str] = {
-                    (IRType.TMUTEX, "acquire"): "acquire",
-                    (IRType.TMUTEX, "try_acquire"): "try_acquire",
-                    (IRType.TMUTEX, "release"): "release",
-                    (IRType.TSEM, "acquire"): "sem_acquire",
-                    (IRType.TSEM, "release"): "sem_release",
-                    (IRType.TSEM, "available"): "sem_available",
-                    (IRType.TCHAN, "send"): "send",
-                    (IRType.TCHAN, "receive"): "receive",
-                    (IRType.TCHAN, "try_receive"): "try_receive",
-                    (IRType.TCHAN, "close"): "close",
-                    (IRType.TCHAN, "is_closed"): "is_closed",
+                method_map: dict[tuple[IRType, str], tuple[str, str]] = {
+                    (IRType.TMUTEX, "acquire"): ("thread", "acquire"),
+                    (IRType.TMUTEX, "try_acquire"): ("thread", "try_acquire"),
+                    (IRType.TMUTEX, "release"): ("thread", "release"),
+                    (IRType.TSEM, "acquire"): ("thread", "sem_acquire"),
+                    (IRType.TSEM, "release"): ("thread", "sem_release"),
+                    (IRType.TSEM, "available"): ("thread", "sem_available"),
+                    (IRType.TCHAN, "send"): ("thread", "send"),
+                    (IRType.TCHAN, "receive"): ("thread", "receive"),
+                    (IRType.TCHAN, "try_receive"): ("thread", "try_receive"),
+                    (IRType.TCHAN, "close"): ("thread", "close"),
+                    (IRType.TCHAN, "is_closed"): ("thread", "is_closed"),
+                    (IRType.ATOMIC_I64, "load"): ("atomic", "load"),
+                    (IRType.ATOMIC_I64, "store"): ("atomic", "store"),
+                    (IRType.ATOMIC_I64, "exchange"): ("atomic", "exchange"),
+                    (IRType.ATOMIC_I64, "compare_exchange"): ("atomic", "compare_exchange"),
+                    (IRType.ATOMIC_I64, "add"): ("atomic", "add"),
+                    (IRType.ATOMIC_I64, "sub"): ("atomic", "sub"),
+                    (IRType.SOCKET, "accept"): ("net", "accept"),
+                    (IRType.SOCKET, "send"): ("net", "send"),
+                    (IRType.SOCKET, "receive"): ("net", "receive"),
+                    (IRType.SOCKET, "send_to"): ("net", "send_to"),
+                    (IRType.SOCKET, "receive_from"): ("net", "receive_from"),
+                    (IRType.SOCKET, "set_timeout"): ("net", "set_timeout"),
+                    (IRType.SOCKET, "set_nonblocking"): ("net", "set_nonblocking"),
+                    (IRType.SOCKET, "local_port"): ("net", "local_port"),
+                    (IRType.SOCKET, "is_closed"): ("net", "is_closed"),
+                    (IRType.SOCKET, "close"): ("net", "close"),
+                    (IRType.SOCKET, "epoll_wait"): ("net", "epoll_wait"),
+                    (IRType.WS, "send_text"): ("websocket", "send_text"),
+                    (IRType.WS, "send_binary"): ("websocket", "send_binary"),
+                    (IRType.WS, "ping"): ("websocket", "ping"),
+                    (IRType.WS, "pong"): ("websocket", "pong"),
+                    (IRType.WS, "receive"): ("websocket", "receive"),
+                    (IRType.WS, "set_max_size"): ("websocket", "set_max_size"),
+                    (IRType.WS, "close"): ("websocket", "close"),
+                    (IRType.WS, "is_closed"): ("websocket", "is_closed"),
+                    (IRType.DB, "execute"): ("database", "execute"),
+                    (IRType.DB, "prepare"): ("database", "prepare"),
+                    (IRType.DB, "query"): ("database", "query"),
+                    (IRType.DB, "begin"): ("database", "begin"),
+                    (IRType.DB, "commit"): ("database", "commit"),
+                    (IRType.DB, "rollback"): ("database", "rollback"),
+                    (IRType.DB, "busy_timeout"): ("database", "busy_timeout"),
+                    (IRType.DB, "close"): ("database", "close"),
+                    (IRType.DB, "is_closed"): ("database", "is_closed"),
+                    (IRType.DB_STMT, "bind_i64"): ("database", "bind_i64"),
+                    (IRType.DB_STMT, "bind_f64"): ("database", "bind_f64"),
+                    (IRType.DB_STMT, "bind_text"): ("database", "bind_text"),
+                    (IRType.DB_STMT, "bind_blob"): ("database", "bind_blob"),
+                    (IRType.DB_STMT, "bind_null"): ("database", "bind_null"),
+                    (IRType.DB_STMT, "execute"): ("database", "stmt_execute"),
+                    (IRType.DB_STMT, "query"): ("database", "stmt_query"),
+                    (IRType.DB_STMT, "reset"): ("database", "stmt_reset"),
+                    (IRType.DB_STMT, "finalize"): ("database", "stmt_finalize"),
+                    (IRType.IPC_PIPE, "write"): ("ipc", "pipe_write"),
+                    (IRType.IPC_PIPE, "read"): ("ipc", "pipe_read"),
+                    (IRType.IPC_PIPE, "close_read"): ("ipc", "pipe_close_read"),
+                    (IRType.IPC_PIPE, "close_write"): ("ipc", "pipe_close_write"),
+                    (IRType.IPC_PIPE, "close"): ("ipc", "pipe_close"),
+                    (IRType.SHM, "size"): ("ipc", "shm_size"),
+                    (IRType.SHM, "write_i64"): ("ipc", "shm_write_i64"),
+                    (IRType.SHM, "read_i64"): ("ipc", "shm_read_i64"),
+                    (IRType.SHM, "write_text"): ("ipc", "shm_write_text"),
+                    (IRType.SHM, "read_text"): ("ipc", "shm_read_text"),
+                    (IRType.SHM, "close"): ("ipc", "shm_close"),
                 }
                 mapped = method_map.get((recv_t, fn_name))
                 if mapped is not None:
-                    spec = NATIVE_STDLIB_FUNCTIONS["thread"][mapped]
+                    mod_key, fn_key = mapped
+                    spec = NATIVE_STDLIB_FUNCTIONS[mod_key][fn_key]
                     return self._emit_stdlib_call_ir(
                         spec,
                         [Identifier(name=alias, line=line, column=col), *expr.arguments],
@@ -2249,6 +2315,37 @@ class ASTLowerer:
             arg_slots.append(self._emit_const(IRType.I64, 1, line=line, col=col))
         elif spec.c_symbol == "jav_rt_tsem_new" and len(arg_slots) == 0:
             arg_slots.append(self._emit_const(IRType.I64, 1, line=line, col=col))
+        elif spec.c_symbol == "jav_rt_atomic_i64_new" and len(arg_slots) == 0:
+            arg_slots.append(self._emit_const(IRType.I64, 0, line=line, col=col))
+        elif spec.c_symbol == "jav_rt_net_tcp_server" and len(arg_slots) == 2:
+            arg_slots.append(self._emit_const(IRType.I64, 16, line=line, col=col))
+        elif spec.c_symbol in ("jav_rt_net_tcp_connect", "jav_rt_net_async_connect") and len(arg_slots) == 2:
+            arg_slots.append(self._emit_const(IRType.F64, 10.0, line=line, col=col))
+        elif spec.c_symbol == "jav_rt_net_tls_connect":
+            if len(arg_slots) == 2:
+                arg_slots.append(self._emit_const(IRType.F64, 10.0, line=line, col=col))
+            if len(arg_slots) == 3:
+                arg_slots.append(self._emit_const(IRType.STR, "", line=line, col=col))
+        elif spec.c_symbol == "jav_rt_net_udp_socket":
+            if len(arg_slots) == 0:
+                arg_slots.append(self._emit_const(IRType.STR, "127.0.0.1", line=line, col=col))
+            if len(arg_slots) == 1:
+                arg_slots.append(self._emit_const(IRType.I64, 0, line=line, col=col))
+        elif spec.c_symbol in ("jav_rt_net_accept", "jav_rt_net_async_accept", "jav_rt_ipc_unix_connect", "jav_rt_ws_accept") and len(arg_slots) == 1:
+            arg_slots.append(self._emit_const(IRType.F64, 10.0, line=line, col=col))
+        elif spec.c_symbol in ("jav_rt_net_receive", "jav_rt_net_receive_from", "jav_rt_net_async_receive", "jav_rt_pipe_read") and len(arg_slots) == 1:
+            arg_slots.append(self._emit_const(IRType.I64, 4096, line=line, col=col))
+        elif spec.c_symbol == "jav_rt_net_epoll_wait" and len(arg_slots) == 2:
+            arg_slots.append(self._emit_const(IRType.I64, -1, line=line, col=col))
+        elif spec.c_symbol == "jav_rt_ws_connect":
+            if len(arg_slots) == 1:
+                arg_slots.append(self._emit_const(IRType.STR, "", line=line, col=col))
+            if len(arg_slots) == 2:
+                arg_slots.append(self._emit_const(IRType.F64, 10.0, line=line, col=col))
+        elif spec.c_symbol in ("jav_rt_ws_ping", "jav_rt_ws_pong") and len(arg_slots) == 1:
+            arg_slots.append(self._emit_const(IRType.STR, "", line=line, col=col))
+        elif spec.c_symbol == "jav_rt_ws_close" and len(arg_slots) == 1:
+            arg_slots.append(self._emit_const(IRType.I64, 1000, line=line, col=col))
         elif spec.c_symbol == "jav_rt_ptr_read_text" and len(arg_slots) == 1:
             arg_slots.append(self._emit_const(IRType.I64, 0, line=line, col=col))
         elif spec.c_symbol == "jav_rt_env_get" and len(arg_slots) == 1:
@@ -2355,6 +2452,26 @@ class ASTLowerer:
                 "ok": IRType.BOOL,
                 "value": self._pending_type_hint or IRType.I64,
             }
+        elif spec.c_symbol == "jav_rt_net_receive_from":
+            self._slot_dict_fields[dst.index] = {
+                "data": IRType.STR,
+                "host": IRType.STR,
+                "port": IRType.I64,
+            }
+        elif spec.c_symbol == "jav_rt_ws_receive":
+            self._slot_dict_fields[dst.index] = {
+                "type": IRType.STR,
+                "data": IRType.STR,
+                "code": IRType.I64,
+            }
+        elif spec.c_symbol in ("jav_rt_net_async_connect", "jav_rt_net_async_accept"):
+            self._slot_task_result_type[dst.index] = IRType.SOCKET
+        elif spec.c_symbol == "jav_rt_net_async_send":
+            self._slot_task_result_type[dst.index] = IRType.I64
+        elif spec.c_symbol == "jav_rt_net_async_receive":
+            self._slot_task_result_type[dst.index] = IRType.STR
+        elif spec.c_symbol in ("jav_rt_db_query", "jav_rt_stmt_query"):
+            self._slot_list_elem_type[dst.index] = IRType.DICT
 
         # Typed JSON literal inference: `json.parse('{"name": "Javed", "age": 16}')`
         if spec.c_symbol == "jav_rt_json_parse_val" and arg_exprs and isinstance(arg_exprs[0], LiteralExpr) and isinstance(arg_exprs[0].value, str):

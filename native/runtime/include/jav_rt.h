@@ -4,23 +4,25 @@
 #include <stdint.h>
 
 /*
- * JAV Native Runtime ABI v7 (JAV v1.2.0)
+ * JAV Native Runtime ABI v8 (JAV v1.3.0)
  *
  * Stable C ABI called by machine code emitted from JAV's x86-64 and ARM64 backends.
  * Zero Python dependencies.
  *
- * Changes from ABI v6 -> v7:
- * - Atomic ARC reference counts + mutex-protected GC tracking list with
- *   active-worker collection deferral.
- * - Per-thread TLS exception state, try depth, async scheduler, and PRNG state.
- * - Adds native POSIX pthread OS threading:
- *   JAV_TAG_THREAD = 16 (JavThreadHandle*), JAV_TAG_TMUTEX = 17 (JavTMutex*),
- *   JAV_TAG_TSEM = 18 (JavTSem*), JAV_TAG_TCHAN = 19 (JavTChan*).
- * - Enforces Sendable-only value transfer across OS threads.
- * - Links `-pthread` in addition to `-lm -lssl -lcrypto -ldl`.
+ * Changes from ABI v7 -> v8:
+ * - Adds GC deferral pressure counter (`jav_rt_gc_deferred()`).
+ * - Adds seq_cst atomic 64-bit integer handle (`JAV_TAG_ATOMIC_I64 = 20`, sendable).
+ * - Adds native POSIX networking + OpenSSL 3 TLS + Linux epoll async networking:
+ *   JAV_TAG_SOCKET = 21 (JavSocket*).
+ * - Adds RFC 6455 WebSocket client/server-upgrade (`JAV_TAG_WS = 22`, JavWebSocket*).
+ * - Adds Database abstraction + native SQLite3 driver (via dlopen libsqlite3.so.0)
+ *   + PostgreSQL interface stub: JAV_TAG_DB = 23 (JavDB*), JAV_TAG_DB_STMT = 24 (JavDBStmt*).
+ * - Adds IPC (Unix domain sockets, POSIX pipes, bounded POSIX shared memory):
+ *   JAV_TAG_IPC_PIPE = 25 (JavIpcPipe*), JAV_TAG_SHM = 26 (JavShm*).
+ * - Links `-lrt` in addition to `-pthread -lm -lssl -lcrypto -ldl`.
  */
 
-#define JAV_RT_ABI_VERSION 7
+#define JAV_RT_ABI_VERSION 8
 
 #define JAV_TAG_NONE    0
 #define JAV_TAG_BOOL    1
@@ -38,10 +40,17 @@
 #define JAV_TAG_PTR     13
 #define JAV_TAG_FFI_LIB 14
 #define JAV_TAG_FFI_FN  15
-#define JAV_TAG_THREAD  16
-#define JAV_TAG_TMUTEX  17
-#define JAV_TAG_TSEM    18
-#define JAV_TAG_TCHAN   19
+#define JAV_TAG_THREAD     16
+#define JAV_TAG_TMUTEX     17
+#define JAV_TAG_TSEM       18
+#define JAV_TAG_TCHAN      19
+#define JAV_TAG_ATOMIC_I64 20
+#define JAV_TAG_SOCKET     21
+#define JAV_TAG_WS         22
+#define JAV_TAG_DB         23
+#define JAV_TAG_DB_STMT    24
+#define JAV_TAG_IPC_PIPE   25
+#define JAV_TAG_SHM        26
 
 #define JAV_PTR_BORROWED 0
 #define JAV_PTR_OWNED    1
@@ -217,6 +226,13 @@ typedef struct JavThreadHandle JavThreadHandle;
 typedef struct JavTMutex JavTMutex;
 typedef struct JavTSem JavTSem;
 typedef struct JavTChan JavTChan;
+typedef struct JavAtomicI64 JavAtomicI64;
+typedef struct JavSocket JavSocket;
+typedef struct JavWebSocket JavWebSocket;
+typedef struct JavDB JavDB;
+typedef struct JavDBStmt JavDBStmt;
+typedef struct JavIpcPipe JavIpcPipe;
+typedef struct JavShm JavShm;
 
 typedef struct JavGCStats {
     int64_t enabled;
@@ -245,6 +261,12 @@ int64_t    jav_rt_live_ptr(void);
 int64_t    jav_rt_live_ffi(void);
 int64_t    jav_rt_live_thread(void);
 int64_t    jav_rt_live_sync(void);
+int64_t    jav_rt_live_atomic(void);
+int64_t    jav_rt_live_socket(void);
+int64_t    jav_rt_live_ws(void);
+int64_t    jav_rt_live_db(void);
+int64_t    jav_rt_live_ipc(void);
+int64_t    jav_rt_gc_deferred(void);
 int64_t    jav_rt_total_allocs(void);
 int64_t    jav_rt_total_frees(void);
 int64_t    jav_rt_peak_allocs(void);
@@ -554,6 +576,105 @@ int64_t          jav_rt_tchan_receive(JavTChan *ch, int64_t expected_tag, const 
 JavDict         *jav_rt_tchan_try_receive(JavTChan *ch, const char *filename, int64_t line);
 int64_t          jav_rt_tchan_close(JavTChan *ch);
 int64_t          jav_rt_tchan_is_closed(JavTChan *ch);
+
+/* Native Atomic 64-bit Integer (JAV v1.3.0, ABI v8 — seq_cst, Sendable) */
+JavAtomicI64 *jav_rt_atomic_i64_new(int64_t initial);
+JavAtomicI64 *jav_rt_atomic_i64_retain(JavAtomicI64 *a);
+void          jav_rt_atomic_i64_release(JavAtomicI64 *a);
+int64_t       jav_rt_atomic_i64_load(JavAtomicI64 *a);
+int64_t       jav_rt_atomic_i64_store(JavAtomicI64 *a, int64_t val);
+int64_t       jav_rt_atomic_i64_exchange(JavAtomicI64 *a, int64_t val);
+int64_t       jav_rt_atomic_i64_cas(JavAtomicI64 *a, int64_t expected, int64_t desired);
+int64_t       jav_rt_atomic_i64_add(JavAtomicI64 *a, int64_t delta);
+int64_t       jav_rt_atomic_i64_sub(JavAtomicI64 *a, int64_t delta);
+
+/* Native POSIX Networking, TLS & Linux epoll Async Networking (jav_net_v13.c) */
+JavSocket *jav_rt_socket_retain(JavSocket *s);
+void       jav_rt_socket_release(JavSocket *s);
+JavSocket *jav_rt_net_tcp_server(JavStr *host, int64_t port, int64_t backlog, const char *filename, int64_t line);
+JavSocket *jav_rt_net_tcp_connect(JavStr *host, int64_t port, double timeout_sec, const char *filename, int64_t line);
+JavSocket *jav_rt_net_tls_connect(JavStr *host, int64_t port, double timeout_sec, JavStr *ca_file, const char *filename, int64_t line);
+JavSocket *jav_rt_net_udp_socket(JavStr *host, int64_t port, const char *filename, int64_t line);
+JavSocket *jav_rt_net_accept(JavSocket *srv, double timeout_sec, const char *filename, int64_t line);
+int64_t    jav_rt_net_send(JavSocket *s, JavStr *data, const char *filename, int64_t line);
+JavStr    *jav_rt_net_receive(JavSocket *s, int64_t max_bytes, const char *filename, int64_t line);
+int64_t    jav_rt_net_send_to(JavSocket *s, JavStr *data, JavStr *host, int64_t port, const char *filename, int64_t line);
+JavDict   *jav_rt_net_receive_from(JavSocket *s, int64_t max_bytes, const char *filename, int64_t line);
+int64_t    jav_rt_net_set_timeout(JavSocket *s, double timeout_sec, const char *filename, int64_t line);
+int64_t    jav_rt_net_set_nonblocking(JavSocket *s, int64_t enable, const char *filename, int64_t line);
+int64_t    jav_rt_net_local_port(JavSocket *s);
+int64_t    jav_rt_net_is_closed(JavSocket *s);
+int64_t    jav_rt_net_close(JavSocket *s);
+JavList   *jav_rt_net_resolve(JavStr *host, const char *filename, int64_t line);
+int64_t    jav_rt_net_epoll_wait(JavSocket *s, int64_t events_mask, int64_t timeout_ms, const char *filename, int64_t line);
+JavTask   *jav_rt_net_async_connect(JavStr *host, int64_t port, double timeout_sec, const char *filename, int64_t line);
+JavTask   *jav_rt_net_async_accept(JavSocket *srv, double timeout_sec, const char *filename, int64_t line);
+JavTask   *jav_rt_net_async_send(JavSocket *s, JavStr *data, const char *filename, int64_t line);
+JavTask   *jav_rt_net_async_receive(JavSocket *s, int64_t max_bytes, const char *filename, int64_t line);
+
+/* RFC 6455 WebSocket Client & Server Upgrade (jav_net_v13.c) */
+JavWebSocket *jav_rt_ws_retain(JavWebSocket *ws);
+void          jav_rt_ws_release(JavWebSocket *ws);
+JavWebSocket *jav_rt_ws_connect(JavStr *url, JavStr *ca_file, double timeout_sec, const char *filename, int64_t line);
+JavWebSocket *jav_rt_ws_accept(JavSocket *client, double timeout_sec, const char *filename, int64_t line);
+int64_t       jav_rt_ws_send_text(JavWebSocket *ws, JavStr *msg, const char *filename, int64_t line);
+int64_t       jav_rt_ws_send_binary(JavWebSocket *ws, JavStr *data, const char *filename, int64_t line);
+int64_t       jav_rt_ws_ping(JavWebSocket *ws, JavStr *payload, const char *filename, int64_t line);
+int64_t       jav_rt_ws_pong(JavWebSocket *ws, JavStr *payload, const char *filename, int64_t line);
+JavDict      *jav_rt_ws_receive(JavWebSocket *ws, const char *filename, int64_t line);
+int64_t       jav_rt_ws_set_max_size(JavWebSocket *ws, int64_t max_bytes);
+int64_t       jav_rt_ws_close(JavWebSocket *ws, int64_t code);
+int64_t       jav_rt_ws_is_closed(JavWebSocket *ws);
+
+/* Database Abstraction, SQLite3 (dlopen libsqlite3.so.0) & PostgreSQL Stub (jav_db_ipc.c) */
+JavDB     *jav_rt_db_retain(JavDB *db);
+void       jav_rt_db_release(JavDB *db);
+JavDBStmt *jav_rt_db_stmt_retain(JavDBStmt *st);
+void       jav_rt_db_stmt_release(JavDBStmt *st);
+JavDB     *jav_rt_sqlite_open(JavStr *path, const char *filename, int64_t line);
+int64_t    jav_rt_db_execute(JavDB *db, JavStr *sql, const char *filename, int64_t line);
+JavDBStmt *jav_rt_db_prepare(JavDB *db, JavStr *sql, const char *filename, int64_t line);
+JavList   *jav_rt_db_query(JavDB *db, JavStr *sql, const char *filename, int64_t line);
+int64_t    jav_rt_db_begin(JavDB *db, const char *filename, int64_t line);
+int64_t    jav_rt_db_commit(JavDB *db, const char *filename, int64_t line);
+int64_t    jav_rt_db_rollback(JavDB *db, const char *filename, int64_t line);
+int64_t    jav_rt_db_busy_timeout(JavDB *db, int64_t ms, const char *filename, int64_t line);
+int64_t    jav_rt_db_close(JavDB *db);
+int64_t    jav_rt_db_is_closed(JavDB *db);
+int64_t    jav_rt_stmt_bind_i64(JavDBStmt *st, int64_t idx, int64_t val, const char *filename, int64_t line);
+int64_t    jav_rt_stmt_bind_f64(JavDBStmt *st, int64_t idx, double val, const char *filename, int64_t line);
+int64_t    jav_rt_stmt_bind_text(JavDBStmt *st, int64_t idx, JavStr *val, const char *filename, int64_t line);
+int64_t    jav_rt_stmt_bind_blob(JavDBStmt *st, int64_t idx, JavStr *val, const char *filename, int64_t line);
+int64_t    jav_rt_stmt_bind_null(JavDBStmt *st, int64_t idx, const char *filename, int64_t line);
+int64_t    jav_rt_stmt_execute(JavDBStmt *st, const char *filename, int64_t line);
+JavList   *jav_rt_stmt_query(JavDBStmt *st, const char *filename, int64_t line);
+int64_t    jav_rt_stmt_reset(JavDBStmt *st, const char *filename, int64_t line);
+int64_t    jav_rt_stmt_finalize(JavDBStmt *st);
+int64_t    jav_rt_pg_available(void);
+JavDB     *jav_rt_pg_connect(JavStr *dsn, const char *filename, int64_t line);
+
+/* IPC: Unix Domain Sockets, POSIX Pipes & Bounded POSIX Shared Memory (jav_db_ipc.c) */
+JavSocket  *jav_rt_ipc_unix_server(JavStr *path, const char *filename, int64_t line);
+JavSocket  *jav_rt_ipc_unix_connect(JavStr *path, double timeout_sec, const char *filename, int64_t line);
+JavIpcPipe *jav_rt_pipe_new(const char *filename, int64_t line);
+JavIpcPipe *jav_rt_pipe_retain(JavIpcPipe *p);
+void        jav_rt_pipe_release(JavIpcPipe *p);
+int64_t     jav_rt_pipe_write(JavIpcPipe *p, JavStr *data, const char *filename, int64_t line);
+JavStr     *jav_rt_pipe_read(JavIpcPipe *p, int64_t max_bytes, const char *filename, int64_t line);
+int64_t     jav_rt_pipe_close_read(JavIpcPipe *p);
+int64_t     jav_rt_pipe_close_write(JavIpcPipe *p);
+int64_t     jav_rt_pipe_close(JavIpcPipe *p);
+JavShm     *jav_rt_shm_create(JavStr *name, int64_t size, const char *filename, int64_t line);
+JavShm     *jav_rt_shm_open(JavStr *name, int64_t size, const char *filename, int64_t line);
+JavShm     *jav_rt_shm_retain(JavShm *s);
+void        jav_rt_shm_release(JavShm *s);
+int64_t     jav_rt_shm_size(JavShm *s);
+int64_t     jav_rt_shm_write_i64(JavShm *s, int64_t offset, int64_t val, const char *filename, int64_t line);
+int64_t     jav_rt_shm_read_i64(JavShm *s, int64_t offset, const char *filename, int64_t line);
+int64_t     jav_rt_shm_write_text(JavShm *s, int64_t offset, JavStr *text, const char *filename, int64_t line);
+JavStr     *jav_rt_shm_read_text(JavShm *s, int64_t offset, int64_t max_len, const char *filename, int64_t line);
+int64_t     jav_rt_shm_close(JavShm *s);
+int64_t     jav_rt_shm_unlink(JavStr *name, const char *filename, int64_t line);
 
 /* Native expect assertions */
 void jav_rt_expect_eq(int64_t a_bits, int64_t a_tag, int64_t b_bits, int64_t b_tag, const char *filename, int64_t line);

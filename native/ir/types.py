@@ -27,6 +27,13 @@ class IRType(str, Enum):
     TMUTEX = "tmutex"   # Native OS pthread mutex (JavTMutex*, atomic ARC)
     TSEM = "tsem"       # Native OS counting semaphore (JavTSem*, atomic ARC)
     TCHAN = "tchan"     # Native OS cross-thread FIFO channel (JavTChan*, atomic ARC)
+    ATOMIC_I64 = "atomic_i64"  # Native seq_cst atomic 64-bit integer (JavAtomicI64*, Sendable)
+    SOCKET = "socket"   # Native POSIX TCP/UDP/TLS/Unix socket (JavSocket*)
+    WS = "websocket"    # Native RFC 6455 WebSocket (JavWebSocket*)
+    DB = "database"     # Native database connection (JavDB*, owner-thread confined)
+    DB_STMT = "db_stmt" # Native prepared SQL statement (JavDBStmt*)
+    IPC_PIPE = "pipe"   # Native POSIX pipe (JavIpcPipe*)
+    SHM = "shm"         # Native bounded POSIX shared memory (JavShm*)
     NONE = "none"       # Constant 0 representing JAV `nothing`
     VOID = "void"       # Statement / no-return function result
 
@@ -53,6 +60,13 @@ class IRType(str, Enum):
             IRType.TMUTEX,
             IRType.TSEM,
             IRType.TCHAN,
+            IRType.ATOMIC_I64,
+            IRType.SOCKET,
+            IRType.WS,
+            IRType.DB,
+            IRType.DB_STMT,
+            IRType.IPC_PIPE,
+            IRType.SHM,
         )
 
     def runtime_tag(self) -> int:
@@ -81,6 +95,13 @@ _TAG_MAP: dict[IRType, int] = {
     IRType.TMUTEX: 17,
     IRType.TSEM: 18,
     IRType.TCHAN: 19,
+    IRType.ATOMIC_I64: 20,
+    IRType.SOCKET: 21,
+    IRType.WS: 22,
+    IRType.DB: 23,
+    IRType.DB_STMT: 24,
+    IRType.IPC_PIPE: 25,
+    IRType.SHM: 26,
     IRType.VOID: 0,
 }
 
@@ -124,6 +145,20 @@ def map_annotation_to_ir(annotation: str | None) -> IRType | None:
         return IRType.TSEM
     if low in ("tchan", "thread_channel"):
         return IRType.TCHAN
+    if low in ("atomic_i64", "atomic"):
+        return IRType.ATOMIC_I64
+    if low == "socket":
+        return IRType.SOCKET
+    if low == "websocket":
+        return IRType.WS
+    if low == "database":
+        return IRType.DB
+    if low in ("db_statement", "db_stmt", "statement"):
+        return IRType.DB_STMT
+    if low == "pipe":
+        return IRType.IPC_PIPE
+    if low in ("shm", "shared_memory"):
+        return IRType.SHM
     if low in ("none", "nothing"):
         return IRType.NONE
     return None

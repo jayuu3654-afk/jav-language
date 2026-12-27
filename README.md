@@ -2,12 +2,17 @@
   <img src="assets/jav-logo.svg" alt="JAV Programming Language Logo" width="128" height="128">
 </p>
 
-# JAV Programming Language — v1.0.0 (Stable Release)
+# JAV Programming Language — v1.3.0
 
-**JAV** is a simple, readable, beginner-friendly general-purpose programming language with its own lexer, parser, AST, bytecode compiler & VM (`JBC v2`), intermediate representation (JAV IR), and standalone **Linux x86-64 native compiler (`libjav_rt.a`, ABI v5)** — zero `eval()`/`exec()`/`pickle`, and zero Python runtime dependency in native executables.
+**JAV** is a simple, readable, beginner-friendly general-purpose programming language with its own lexer, parser, AST, bytecode compiler & VM (`JBC v2`), intermediate representation (JAV IR), and standalone **Linux x86-64 native compiler (`libjav_rt.a`, ABI v8)** — zero `eval()`/`exec()`/`pickle`, and zero Python runtime dependency in native executables.
 
-Current version: **`v1.2.0`** — includes:
-- **Native OS Multithreading (`import thread`, ABI v7)** — real POSIX `pthread` threads, `pthread_mutex_t` / `pthread_cond_t` sync, Sendable-only cross-thread channels, atomic ARC, TLS exception/async/PRNG isolation, TSan-verified (0 data races!)
+Current version: **`v1.3.0`** — includes:
+- **Native Networking, TLS & Linux `epoll` Async (`import net`, ABI v8)** — POSIX TCP/UDP, IPv4/IPv6 DNS, OpenSSL 3 TLS (`SSL_VERIFY_PEER`, SNI, hostname & custom CA verification), nonblocking `epoll` async tasks
+- **RFC 6455 WebSocket (`import websocket`)** — `ws://` & `wss://` client and server-side upgrade, text/binary/ping/pong/close, masking, malformed/oversize rejection
+- **Database Abstraction & Native SQLite3 (`import database`, `import sqlite`, `import postgres`)** — SQLite3 loaded dynamically via `dlopen("libsqlite3.so.0")` (prepared statements, bindings, transactions, owner-thread confinement); PostgreSQL interface stub honestly deferred
+- **Native IPC (`import ipc`)** — Unix domain sockets (`0600` + auto-unlink), POSIX pipes, bounded POSIX shared memory (`0600`, `-lrt`)
+- **Native Atomics & GC Deferral Metrics (`import atomic`)** — `seq_cst` Sendable `atomic.i64` + `jav_rt_gc_deferred()`
+- **Native OS Multithreading (`import thread`, ABI v8)** — real POSIX `pthread` threads, `pthread_mutex_t` / `pthread_cond_t` sync, Sendable-only cross-thread channels, atomic ARC, TLS exception/async/PRNG isolation, TSan-verified (0 data races!)
 - Frozen **Interpreter / VM / Native** core language semantics (**mutable nested closures** + **cross-module shared mutable globals** + `true != 1`)
 - **Native C FFI & Controlled Pointers (`import ffi`)**, **OS/Process/Environment/Platform/System modules**, **Static & Shared Libraries (`--target static-lib|shared-lib`)**
 - **Parameterized native `async function`s** + **cooperative `concurrency` module** (distinct from OS threads — see [docs/async-vs-threads.md](docs/async-vs-threads.md))
@@ -15,7 +20,7 @@ Current version: **`v1.2.0`** — includes:
 - **ARC + Bacon-Rajan cycle GC**, **ARC-safe `try`/`catch`**, **GP + SSE2 regalloc**, **DWARF `.debug_line` + CFI + `.javdebug.json`**
 - **ARM64 Stage B codegen (experimental/code-gen-only on x86-64 host)**
 
-See [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md), [CHANGELOG.md](CHANGELOG.md), [docs/threading-architecture.md](docs/threading-architecture.md), [docs/native-threading.md](docs/native-threading.md), [docs/async-vs-threads.md](docs/async-vs-threads.md), and [docs/thread-safety.md](docs/thread-safety.md).
+See [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md), [CHANGELOG.md](CHANGELOG.md), [docs/v13-architecture.md](docs/v13-architecture.md), [docs/native-networking.md](docs/native-networking.md), [docs/websocket.md](docs/websocket.md), [docs/database-api.md](docs/database-api.md), [docs/ipc.md](docs/ipc.md), and [docs/thread-safety.md](docs/thread-safety.md).
 
 ## Quick Start
 

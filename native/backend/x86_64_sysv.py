@@ -156,7 +156,7 @@ class X86_64SysVBackend(NativeBackend):
                     ".globl jav_lib_abi_version",
                     ".type jav_lib_abi_version, @function",
                     "jav_lib_abi_version:",
-                    "    movq $7, %rax",
+                    "    movq $8, %rax",
                     "    ret",
                     ".size jav_lib_abi_version, .-jav_lib_abi_version",
                     "",

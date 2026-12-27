@@ -16,7 +16,18 @@ _RT_ASYNC_SRC = _NATIVE_ROOT / "runtime" / "src" / "jav_async.c"
 _RT_NET_SRC = _NATIVE_ROOT / "runtime" / "src" / "jav_net.c"
 _RT_SYS_SRC = _NATIVE_ROOT / "runtime" / "src" / "jav_sys.c"
 _RT_THREAD_SRC = _NATIVE_ROOT / "runtime" / "src" / "jav_thread.c"
-_RT_SOURCES = (_RT_SRC, _RT_STDLIB_SRC, _RT_ASYNC_SRC, _RT_NET_SRC, _RT_SYS_SRC, _RT_THREAD_SRC)
+_RT_NET_V13_SRC = _NATIVE_ROOT / "runtime" / "src" / "jav_net_v13.c"
+_RT_DB_IPC_SRC = _NATIVE_ROOT / "runtime" / "src" / "jav_db_ipc.c"
+_RT_SOURCES = (
+    _RT_SRC,
+    _RT_STDLIB_SRC,
+    _RT_ASYNC_SRC,
+    _RT_NET_SRC,
+    _RT_SYS_SRC,
+    _RT_THREAD_SRC,
+    _RT_NET_V13_SRC,
+    _RT_DB_IPC_SRC,
+)
 _RT_BUILD_DIR = _NATIVE_ROOT / "runtime" / "build"
 
 
@@ -125,6 +136,7 @@ def link_executable(
         "-lssl",
         "-lcrypto",
         "-ldl",
+        "-lrt",
     ]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
@@ -173,6 +185,7 @@ def build_shared_library(
         "-lssl",
         "-lcrypto",
         "-ldl",
+        "-lrt",
     ]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
     if proc.returncode != 0:

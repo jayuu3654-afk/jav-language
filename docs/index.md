@@ -1,6 +1,6 @@
-# JAV v1.0.0 Documentation
+# JAV v1.3.0 Documentation
 
-Welcome to the official documentation for the **JAV Programming Language (`v1.0.0`, Stable Release)**.
+Welcome to the official documentation for the **JAV Programming Language (`v1.3.0`, ABI v8)**.
 
 ## Core Reference
 
@@ -40,3 +40,13 @@ Welcome to the official documentation for the **JAV Programming Language (`v1.0.
 27. [Native Optimization](native-optimization.md) — `-O0`, `-O1`, `-O2` passes
 28. [Native Limitations](native-limitations.md) — feature status matrix & honest toolchain notes
 29. [Example Walkthrough](examples.md) — runnable sample programs
+30. [v1.3.0 Architecture](v13-architecture.md) — networking, databases, IPC & atomics overview
+31. [Native Networking (`import net`)](native-networking.md) — TCP, UDP, DNS, TLS & Linux `epoll` async
+32. [Native TLS](native-tls.md) — OpenSSL 3 verification, SNI, custom CA
+33. [WebSocket (`import websocket`)](websocket.md) — RFC 6455 client & server upgrade
+34. [Database API (`import database`)](database-api.md) — common DB/statement interface
+35. [SQLite Driver (`import sqlite`)](sqlite-driver.md) — native `dlopen("libsqlite3.so.0")` driver
+36. [PostgreSQL Interface (`import postgres`)](postgresql-driver.md) — probe stub (live server deferred)
+37. [IPC (`import ipc`)](ipc.md) — Unix sockets, POSIX pipes & bounded shared memory
+38. [Atomic Operations (`import atomic`)](atomic-operations.md) — `seq_cst` `atomic.i64`
+39. [GC Thread Coordination](gc-thread-coordination.md) — active-worker deferral & pressure metrics

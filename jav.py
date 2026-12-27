@@ -475,13 +475,55 @@ _COMMAND_HELP: dict[str, str] = {
         "Remove an installed package from jav_packages/, jav.toml, and jav.lock.json."
     ),
     "thread": (
-        "Native OS threading (`import thread`, POSIX pthreads, ABI v7):\n"
+        "Native OS threading (`import thread`, POSIX pthreads, ABI v8):\n"
         "  set h to thread.spawn(worker)\n"
         "  thread.join(h)\n"
         "  set m to thread.mutex()      # OS mutex (distinct from cooperative async mutex)\n"
         "  set s to thread.semaphore(2) # OS counting semaphore\n"
         "  set ch to thread.channel()   # Cross-thread Sendable-only FIFO channel\n"
-        "Note: Only Sendable values (primitives, text, thread sync handles) cross OS threads."
+        "Note: Only Sendable values (primitives, text, thread sync handles, atomic_i64) cross OS threads."
+    ),
+    "net": (
+        "Native POSIX networking, OpenSSL 3 TLS & Linux epoll async (`import net`, ABI v8):\n"
+        "  set srv to net.tcp_server(\"127.0.0.1\", 8080)\n"
+        "  set c to srv.accept()\n"
+        "  c.send(\"hello\") / c.receive(4096) / c.close()\n"
+        "  set tls to net.tls_connect(\"example.com\", 443)\n"
+        "  set u to net.udp_socket(\"127.0.0.1\", 0)\n"
+        "  set t to net.async_connect(\"127.0.0.1\", 8080)  # epoll-backed nonblocking task"
+    ),
+    "websocket": (
+        "RFC 6455 WebSocket client & server upgrade (`import websocket`, ABI v8):\n"
+        "  set ws to websocket.connect(\"ws://127.0.0.1:8080/chat\")\n"
+        "  ws.send_text(\"hi\") / ws.send_binary(data) / ws.ping(\"ok\")\n"
+        "  set msg to ws.receive()   # {\"type\", \"data\", \"code\"}\n"
+        "  ws.close(1000)\n"
+        "Server side: set ws to websocket.accept(client_socket)"
+    ),
+    "database": (
+        "Database abstraction & SQLite3 driver (`import database`, `import sqlite`, ABI v8):\n"
+        "  set db to sqlite.open(\"app.db\")   # or \":memory:\"\n"
+        "  db.execute(\"CREATE TABLE t (id INTEGER, name TEXT)\")\n"
+        "  set st to db.prepare(\"INSERT INTO t VALUES (?, ?)\")\n"
+        "  st.bind_i64(1, 1); st.bind_text(2, \"Javed\"); st.execute(); st.finalize()\n"
+        "  set rows to db.query(\"SELECT * FROM t\")\n"
+        "  db.begin() / db.commit() / db.rollback() / db.close()\n"
+        "Note: SQLite loads libsqlite3.so.0 via dlopen. PostgreSQL (`import postgres`) is an interface stub."
+    ),
+    "ipc": (
+        "Native IPC (`import ipc`, ABI v8):\n"
+        "  set srv to ipc.unix_server(\"/tmp/app.sock\")   # chmod 0600, auto-unlink on close\n"
+        "  set c to ipc.unix_connect(\"/tmp/app.sock\")\n"
+        "  set p to ipc.pipe()                           # p.write(txt) / p.read(n) / p.close()\n"
+        "  set shm to ipc.shm_create(\"/jav_mem\", 4096)   # bounds-checked 0600 POSIX shared memory\n"
+        "  shm.write_i64(0, 42) / shm.read_i64(0) / shm.close() / ipc.shm_unlink(\"/jav_mem\")"
+    ),
+    "atomic": (
+        "Native seq_cst atomic 64-bit integer (`import atomic`, Sendable, ABI v8):\n"
+        "  set c to atomic.i64(0)\n"
+        "  c.add(1) / c.sub(1) / c.load() / c.store(10)\n"
+        "  c.exchange(5) / c.compare_exchange(5, 9)\n"
+        "Safe to share directly across OS threads spawned via thread.spawn."
     ),
 }
 

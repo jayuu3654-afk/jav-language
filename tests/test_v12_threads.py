@@ -290,4 +290,4 @@ def test_v12_cli_help_thread() -> None:
     )
     assert "thread.spawn" in proc.stdout
     assert "POSIX pthreads" in proc.stdout
-    assert "ABI v7" in proc.stdout
+    assert "ABI v8" in proc.stdout

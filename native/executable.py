@@ -27,7 +27,7 @@ from native.modules import load_module_graph
 from native.ownership import insert_arc_in_module, verify_ownership
 from native.target import TargetTriple, detect_host_target
 
-JAV_NATIVE_ABI_VERSION = 7
+JAV_NATIVE_ABI_VERSION = 8
 
 
 @dataclass(frozen=True)

@@ -37,7 +37,8 @@ int64_t jav_rt_is_sendable_tag(int64_t tag) {
         tag == JAV_TAG_STR  ||
         tag == JAV_TAG_TMUTEX ||
         tag == JAV_TAG_TSEM   ||
-        tag == JAV_TAG_TCHAN
+        tag == JAV_TAG_TCHAN  ||
+        tag == JAV_TAG_ATOMIC_I64
     ) ? 1 : 0;
 }
 

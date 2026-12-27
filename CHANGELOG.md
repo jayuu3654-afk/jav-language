@@ -2,6 +2,23 @@
 
 All notable changes to the JAV programming language are documented here.
 
+## [1.3.0] - 2026-12-27
+
+**Native Networking, TLS, WebSockets, SQLite Databases, IPC & Atomics (`ABI v8`).**
+
+### Added
+- **Native Networking, TLS & Linux `epoll` Async (`native/runtime/src/jav_net_v13.c`, `import net`)**: POSIX TCP client/server, UDP, IPv4/IPv6 DNS (`getaddrinfo`), timeouts, EINTR retries, partial send/recv loops, OpenSSL 3 TLS client (`SSL_VERIFY_PEER`, SNI, hostname & custom CA verification, handshake timeout), and nonblocking `epoll`-backed async tasks (`async_connect`, `async_accept`, `async_send`, `async_receive`).
+- **RFC 6455 WebSocket (`import websocket`)**: `ws://` & `wss://` client and server-side HTTP `101` upgrade using OpenSSL 3 SHA-1/Base64/RAND, text/binary/ping/pong/close frames, client masking, configurable size limits, and strict rejection of RSV bits, invalid opcodes, unmasked client frames, and oversized payloads.
+- **Database Abstraction & SQLite3 (`native/runtime/src/jav_db_ipc.c`, `import database`, `import sqlite`, `import postgres`)**: Real native SQLite3 driver loaded via `dlopen("libsqlite3.so.0")` (zero `sqlite3.h` build dependency, zero Python): prepared statements, `bind_i64`/`f64`/`text`/`blob`/`null`, transactions (`begin`/`commit`/`rollback`), `busy_timeout`, `pthread_self()` owner-thread confinement, parent-connection retain on statements, and use-after-close protection. PostgreSQL (`import postgres`) provides a `libpq.so.5` probe and honest deferred error.
+- **Native IPC (`import ipc`)**: Unix domain sockets (`0600` perms, auto-unlink on close), POSIX pipes (`FD_CLOEXEC`, EOF handling), and bounded POSIX shared memory (`shm_open` `0600`, `-lrt`, strict bounds checks).
+- **Native Atomics & GC Deferral Pressure (`import atomic`)**: `seq_cst` Sendable `atomic.i64` (`load`, `store`, `exchange`, `compare_exchange`, `add`, `sub`) verified under **TSan (0 data races)**, plus `jav_rt_gc_deferred()` reported in `jav_rt_gc_print_stats()`.
+- **CLI Help & Docs**: Added `jav help net|websocket|database|ipc|atomic` and 10 new documentation files under `docs/`.
+- **Tests & Benchmarks**: Added `tests/test_v13_net_db_ipc.py` (ASan/LSan `live=0` + TSan) and `benchmarks/benchmark_v13.py`.
+
+### Changed
+- Bumped version to **`1.3.0`** and `JAV_RT_ABI_VERSION` to **`8`** (adds tags `20..26`, links `-lrt`).
+- Fixed `jav_rt_task_spawn()` initial-refcount transfer in `jav_net_v13.c` async tasks via `spawn_owned_task()`, eliminating task/socket retention leaks caught by ASan/LSan.
+
 ## [1.2.0] - 2026-12-27
 
 **Native OS Multithreading, Thread-Safe Runtime & Multi-Core Parallel Execution (`ABI v7`).**
