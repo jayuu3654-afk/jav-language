@@ -36,6 +36,7 @@ class AndroidBuildResult:
     size_bytes: int
     signature_verified: bool
     warnings: tuple[str, ...]
+    modules: tuple[str, ...] = ()
 
 
 def _run(cmd: list[str], step: str, timeout: int = 120) -> subprocess.CompletedProcess[str]:
@@ -179,15 +180,28 @@ def build_android_apk(
 
         entry_jav = project_dir / cfg.entry
         jav_inputs: list[str] = []
+        compiled_modules: list[str] = []
         if entry_jav.is_file():
             from native.backend.arm64_aapcs64 import Arm64AAPCS64Backend
-            from native.executable import compile_source_to_ir
+            from native.ir import optimize_ir_module, verify_ir_module
+            from native.lowering import lower_module_graph
+            from native.modules import load_module_graph
+            from native.ownership import insert_arc_in_module, verify_ownership
 
-            ir_mod = compile_source_to_ir(
-                entry_jav.read_text(encoding="utf-8"),
-                filename=str(entry_jav.name),
-                opt_level=2 if release else 1,
+            opt_lvl = 2 if release else 1
+            entry_unit, ordered_units = load_module_graph(
+                entry_jav.resolve(),
+                search_paths=[project_dir / "src", project_dir],
             )
+            compiled_modules = [str(u.logical_name) for u in ordered_units]
+            ir_mod = lower_module_graph(entry_unit, ordered_units)
+            verify_ir_module(ir_mod)
+            if opt_lvl > 0:
+                optimize_ir_module(ir_mod, level=opt_lvl)
+                verify_ir_module(ir_mod)
+            insert_arc_in_module(ir_mod)
+            verify_ir_module(ir_mod)
+            verify_ownership(ir_mod)
             asm_text = Arm64AAPCS64Backend().emit_assembly(ir_mod, is_library=True)
             asm_path = build_dir / "jav_app_arm64.s"
             asm_path.write_text(asm_text, encoding="utf-8")
@@ -288,6 +302,7 @@ def build_android_apk(
         "build_mode": mode,
         "native_so_bundled": native_so_bundled,
         "abis": bundled_abis,
+        "modules": compiled_modules,
         "signature_verified": sig_ok,
         "aab_supported": False,
         "play_store_ready": False,
@@ -307,6 +322,7 @@ def build_android_apk(
         size_bytes=final_apk.stat().st_size,
         signature_verified=sig_ok,
         warnings=tuple(warnings),
+        modules=tuple(compiled_modules),
     )
 
 

@@ -599,8 +599,9 @@ class Arm64AAPCS64Backend(NativeBackend):
         if op == IROp.CLOSURE_NEW:
             assert dst is not None
             fn_name, env_len = ins.extra
-            lines.append(f"    adrp x0, {_safe_sym(str(fn_name))}")
-            lines.append(f"    add x0, x0, :lo12:{_safe_sym(str(fn_name))}")
+            sym = _safe_sym(str(fn_name))
+            lines.append(f"    adrp x0, :got:{sym}")
+            lines.append(f"    ldr x0, [x0, :got_lo12:{sym}]")
             lines.append(f"    mov x1, #{env_len}")
             lines.append("    bl jav_rt_closure_new")
             store_slot(dst, "x0")
@@ -630,20 +631,23 @@ class Arm64AAPCS64Backend(NativeBackend):
         if op == IROp.GLOBAL_GET:
             assert dst is not None
             gsym = str(ins.extra)
-            lines.append(f"    adrp x9, jav_glob_{gsym}")
-            lines.append(f"    ldr x0, [x9, :lo12:jav_glob_{gsym}]")
+            lines.append(f"    adrp x9, :got:jav_glob_{gsym}")
+            lines.append(f"    ldr x9, [x9, :got_lo12:jav_glob_{gsym}]")
+            lines.append("    ldr x0, [x9]")
             if is_managed_type(ins.ir_type):
                 lines.append(f"    mov x1, #{ins.ir_type.runtime_tag()}")
                 lines.append("    bl jav_rt_retain_val")
-                lines.append(f"    adrp x9, jav_glob_{gsym}")
-                lines.append(f"    ldr x0, [x9, :lo12:jav_glob_{gsym}]")
+                lines.append(f"    adrp x9, :got:jav_glob_{gsym}")
+                lines.append(f"    ldr x9, [x9, :got_lo12:jav_glob_{gsym}]")
+                lines.append("    ldr x0, [x9]")
             store_slot(dst, "x0")
             return
         if op == IROp.GLOBAL_SET:
             gsym = str(ins.extra)
             load_slot(args[0], "x9")
-            lines.append(f"    adrp x10, jav_glob_{gsym}")
-            lines.append(f"    str x9, [x10, :lo12:jav_glob_{gsym}]")
+            lines.append(f"    adrp x10, :got:jav_glob_{gsym}")
+            lines.append(f"    ldr x10, [x10, :got_lo12:jav_glob_{gsym}]")
+            lines.append("    str x9, [x10]")
             return
         if op == IROp.GC_COLLECT:
             assert dst is not None

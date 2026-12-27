@@ -149,7 +149,7 @@ static void cb(int ev, void *ctx) {
 }
 
 int main(void) {
-    assert(jav_android_abi_version() == 2);
+    assert(jav_android_abi_version() == 3);
     assert(jav_android_init() == 1);
     assert(jav_android_init() == 0); /* duplicate init guarded */
     assert(jav_android_is_initialized() == 1);
@@ -190,12 +190,16 @@ int main(void) {
 """,
         encoding="utf-8",
     )
+    from native.linker import ensure_native_runtime
+
+    rt_lib = ensure_native_runtime(sanitize_address=True)
     exe = tmp_path / "and_harness"
     comp = subprocess.run(
         [
             "gcc", "-std=c11", "-Wall", "-Wextra", "-O0", "-g",
             "-fsanitize=address", "-fno-omit-frame-pointer",
-            f"-I{inc}", "-pthread", "-o", str(exe), str(harness), str(src),
+            f"-I{inc}", "-pthread", "-o", str(exe), str(harness), str(src), str(rt_lib),
+            "-lssl", "-lcrypto", "-lm", "-ldl",
         ],
         capture_output=True,
         text=True,

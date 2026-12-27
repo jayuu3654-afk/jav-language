@@ -1394,6 +1394,27 @@ def cmd_android(args: list[str]) -> int:
     sub = args[0]
     rem = args[1:]
 
+    if sub == "init":
+        from android import init_android_project
+
+        force = "--force" in rem
+        clean_r = [a for a in rem if a != "--force"]
+        name_val, clean_r = _extract_flag_value(clean_r, "--name")
+        pkg_val, clean_r = _extract_flag_value(clean_r, "--package")
+        target_dir = Path(clean_r[0]) if clean_r else Path(name_val or "MyAndroidApp")
+        try:
+            manifest_path = init_android_project(
+                target_dir,
+                app_name=name_val,
+                package_id=pkg_val,
+                force=force,
+            )
+            print(f"Initialized JAV v1.7.0 Android project: {target_dir} ({manifest_path})")
+            return 0
+        except Exception as err:
+            print(f"Error: {err}", file=sys.stderr)
+            return 1
+
     if sub == "devices":
         try:
             devs = list_devices()
@@ -1491,7 +1512,7 @@ def cmd_android(args: list[str]) -> int:
 
     print(
         f"Error: Unknown 'jav android' subcommand '{sub}'.\n"
-        "Expected: info, check, doctor, devices, logs, build, package, inspect, install, run, clean.",
+        "Expected: init, info, check, doctor, devices, logs, build, package, inspect, install, run, clean.",
         file=sys.stderr,
     )
     return 1

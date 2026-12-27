@@ -2,6 +2,27 @@
 
 All notable changes to the JAV programming language are documented here.
 
+## [1.7.0] - 2026-12-27
+
+**Native Android UI Framework, Safe JAV Closure Callbacks, Activity Lifecycle & Multi-Module Compilation (Android ABI v3; Linux ABI remains v9).**
+
+### Added
+- **Native Android UI Module (`android_ui`, `native/stdlib/module_registry.py`, `android/project.py`)**: Real native Android Views (`TextView`, `Button`, `EditText`, multiline, `CheckBox`, `RadioButton`, `Switch`, `ImageView`, `ScrollView`, `LinearLayout`, spacer, panel) via JNI bridge (`createView`, `addViewToParent`, `removeViewFromParent`, `setRootView`, `setViewText`, `getViewText`, `setViewVisible`, `setViewEnabled`, `setViewPadding`, `setViewSize`, `setViewStyle`, `destroyView`, `postUiDispatch`). Zero WebView, zero Python, zero Java business logic.
+- **Generation-Tagged Handle Registry & Closure Callbacks (`native/runtime/include/jav_android.h`, `native/runtime/src/jav_android_jni.c`)**: 64-bit `(gen << 32) | (slot + 1)` handles reject stale/destroyed/invalid IDs; `JavClosure*` callbacks are retained/released safely **outside** `g_and_lock`; exceptions inside callbacks are caught and logged.
+- **UI-Thread Confinement & Dispatch Queue**: Off-thread UI mutation raises `AndroidUIThreadError`. `android_ui.dispatch(fn)` enqueues closures onto a thread-safe FIFO queue executed via `runOnUiThread(() -> javRunDispatch())`.
+- **Activity Lifecycle Callbacks (`android`)**: Registered `on_create`, `on_start`, `on_resume`, `on_pause`, `on_stop`, `on_destroy`, `on_lifecycle`, `lifecycle_state`, `is_ui_thread`.
+- **Multi-Module Android Compilation (`android/builder.py`)**: Uses `native.modules.load_module_graph` + `native.lowering.lower_module_graph` + IR verify/optimize/ARC/ownership verify; records compiled module names in `.javandroid.json` metadata. Circular imports fail cleanly.
+- **CLI**: Added `jav android init <dir> [--name N] [--package P] [--force]`.
+- **Docs & Examples**: `docs/android-v17-ui.md`, `examples/android/v17_multimodule_ui/`, `tests/test_v17_android_ui.py`.
+- **Live Hardware Verification (CPH2617, Android 15 / API 35, `arm64-v8a`)**: Built signed multi-module APK (102,876 bytes), installed, launched, verified `JNI_OnLoad (Android ABI v3, RegisterNatives OK)`, `V17_LIVE_UI_READY`, `rc=0`, `LIFECYCLE_ON_START`, `LIFECYCLE_ON_RESUME`, real `TextView`/`EditText`/`Button` hierarchy via `uiautomator dump`, and live closure click counter updates across modules (`Clicks: 1` -> `Clicks: 29`).
+
+### Fixed
+- **`native/backend/arm64_aapcs64.py`**: Switched `CLOSURE_NEW`, `GLOBAL_GET`, and `GLOBAL_SET` to `:got:` / `:got_lo12:` PIC relocations so NDK `ld.lld -shared -fPIC` links closures and cross-module globals without relocation errors.
+- **`android/project.py`**: Added `root.setFitsSystemWindows(true)` in `setRootView` for cleaner Android 15 action-bar spacing.
+
+### Changed
+- Bumped version to **`1.7.0`** and `JAV_ANDROID_ABI_VERSION` to **`3`** (Linux `JAV_RT_ABI_VERSION` remains **`9`**).
+
 ## [1.6.0] - 2026-12-27
 
 **Real Native Android ARM64 JAV Execution, JNI `RegisterNatives`, & Live Android 15 Verification (Android ABI v2; Linux ABI remains v9).**

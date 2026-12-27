@@ -8,16 +8,15 @@ extern "C" {
 #endif
 
 /*
- * JAV v1.5.0 Android Runtime & JNI Bridge Contract
+ * JAV v1.7.0 Android Runtime, Native UI Handle Registry & JNI Bridge Contract
  *
  * Separate from Linux Qt6 desktop backend (`jav_gui.h`).
- * Compiles natively for `arm64-v8a` when Android NDK is installed, and exposes
- * host-testable lifecycle/handle state machine logic on Linux x86-64.
- *
  * Linux ABI remains v9 (zero breaking changes to Linux/Qt executables).
+ * Android ABI is v3 (adds generation-tagged handles, closure callback retention,
+ * UI-thread dispatch queue, and native Android View JNI bridge).
  */
 
-#define JAV_ANDROID_ABI_VERSION 2
+#define JAV_ANDROID_ABI_VERSION 3
 
 /* Lifecycle states (strict ordering) */
 #define JAV_AND_STATE_NONE      0
@@ -59,10 +58,14 @@ extern "C" {
 #define JAV_AND_W_TABS        19
 #define JAV_AND_W_DIALOG      20
 #define JAV_AND_W_BOTTOM_NAV  21
+#define JAV_AND_W_SPACER      22
+#define JAV_AND_W_PANEL       23
 
 typedef void (*JavAndroidLifecycleCb)(int event_kind, void *user_ctx);
+typedef struct JavClosure JavClosure;
+typedef struct JavStr JavStr;
 
-/* Host-testable lifecycle & UI handle registry */
+/* Host-testable lifecycle & generation-tagged widget handle registry */
 int      jav_android_abi_version(void);
 int      jav_android_init(void);
 int      jav_android_is_initialized(void);
@@ -74,7 +77,53 @@ int      jav_android_widget_is_alive(int64_t handle_id);
 int      jav_android_widget_kind(int64_t handle_id);
 int      jav_android_widget_destroy(int64_t handle_id);
 int      jav_android_live_widget_count(void);
+int      jav_android_set_widget_cb(int64_t handle_id, void *cb_ptr, void (*release_fn)(void *));
+void    *jav_android_get_widget_cb(int64_t handle_id);
+int      jav_android_clear_widget_cb(int64_t handle_id);
+int      jav_android_trigger_widget_cb(int64_t handle_id, void (*invoke_fn)(void *));
+int64_t  jav_android_enqueue_dispatch(void *cb_ptr, void (*release_fn)(void *));
+int      jav_android_run_next_dispatch(void (*invoke_fn)(void *));
+int      jav_android_pending_dispatch_count(void);
 void     jav_android_shutdown(void);
+
+/* JAV-facing native Android UI & lifecycle runtime API (called by ARM64 codegen) */
+int64_t  jav_rt_and_ui_text(JavStr *text, const char *filename, int64_t line);
+int64_t  jav_rt_and_ui_button(JavStr *text, const char *filename, int64_t line);
+int64_t  jav_rt_and_ui_input(JavStr *hint, const char *filename, int64_t line);
+int64_t  jav_rt_and_ui_multiline(JavStr *hint, const char *filename, int64_t line);
+int64_t  jav_rt_and_ui_checkbox(JavStr *text, const char *filename, int64_t line);
+int64_t  jav_rt_and_ui_switch(JavStr *text, const char *filename, int64_t line);
+int64_t  jav_rt_and_ui_radio(JavStr *text, const char *filename, int64_t line);
+int64_t  jav_rt_and_ui_image(JavStr *path, const char *filename, int64_t line);
+int64_t  jav_rt_and_ui_scroll(const char *filename, int64_t line);
+int64_t  jav_rt_and_ui_spacer(int64_t size_dp, const char *filename, int64_t line);
+int64_t  jav_rt_and_ui_panel(int64_t padding_dp, const char *filename, int64_t line);
+int64_t  jav_rt_and_ui_vertical(int64_t padding_dp, const char *filename, int64_t line);
+int64_t  jav_rt_and_ui_horizontal(int64_t padding_dp, const char *filename, int64_t line);
+int64_t  jav_rt_and_ui_add(int64_t parent_id, int64_t child_id, const char *filename, int64_t line);
+int64_t  jav_rt_and_ui_remove(int64_t parent_id, int64_t child_id, const char *filename, int64_t line);
+int64_t  jav_rt_and_ui_set_content(int64_t root_id, const char *filename, int64_t line);
+int64_t  jav_rt_and_ui_set_text(int64_t handle_id, JavStr *text, const char *filename, int64_t line);
+JavStr  *jav_rt_and_ui_get_text(int64_t handle_id, const char *filename, int64_t line);
+int64_t  jav_rt_and_ui_set_visible(int64_t handle_id, int64_t visible, const char *filename, int64_t line);
+int64_t  jav_rt_and_ui_set_enabled(int64_t handle_id, int64_t enabled, const char *filename, int64_t line);
+int64_t  jav_rt_and_ui_set_padding(int64_t handle_id, int64_t pad_dp, const char *filename, int64_t line);
+int64_t  jav_rt_and_ui_set_size(int64_t handle_id, int64_t w_dp, int64_t h_dp, const char *filename, int64_t line);
+int64_t  jav_rt_and_ui_set_style(int64_t handle_id, JavStr *bg_hex, JavStr *fg_hex, int64_t text_sp, const char *filename, int64_t line);
+int64_t  jav_rt_and_ui_destroy(int64_t handle_id, const char *filename, int64_t line);
+int64_t  jav_rt_and_ui_is_alive(int64_t handle_id);
+int64_t  jav_rt_and_ui_on_click(int64_t handle_id, JavClosure *cb, const char *filename, int64_t line);
+int64_t  jav_rt_and_ui_remove_click(int64_t handle_id, const char *filename, int64_t line);
+int64_t  jav_rt_and_ui_dispatch(JavClosure *cb, const char *filename, int64_t line);
+int64_t  jav_rt_and_is_ui_thread(void);
+int64_t  jav_rt_and_lifecycle_state(void);
+int64_t  jav_rt_and_on_lifecycle(int64_t ev_kind, JavClosure *cb, const char *filename, int64_t line);
+int64_t  jav_rt_and_on_create(JavClosure *cb, const char *filename, int64_t line);
+int64_t  jav_rt_and_on_start(JavClosure *cb, const char *filename, int64_t line);
+int64_t  jav_rt_and_on_resume(JavClosure *cb, const char *filename, int64_t line);
+int64_t  jav_rt_and_on_pause(JavClosure *cb, const char *filename, int64_t line);
+int64_t  jav_rt_and_on_stop(JavClosure *cb, const char *filename, int64_t line);
+int64_t  jav_rt_and_on_destroy(JavClosure *cb, const char *filename, int64_t line);
 
 #ifdef __cplusplus
 }
