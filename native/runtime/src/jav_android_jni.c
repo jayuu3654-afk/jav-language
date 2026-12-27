@@ -194,15 +194,144 @@ void jav_android_shutdown(void) {
 }
 
 #ifdef __ANDROID__
+#include <android/log.h>
 #include <jni.h>
+#include "jav_rt.h"
+
+#ifndef JAV_ANDROID_ACTIVITY_CLASS
+#define JAV_ANDROID_ACTIVITY_CLASS "com/example/javapp/JavBootstrapActivity"
+#endif
+
+extern int64_t jav_fn___jav_main(void) __attribute__((weak));
 
 static JavaVM *g_jvm = NULL;
 static jobject g_activity_global = NULL;
+static pthread_mutex_t g_out_lock = PTHREAD_MUTEX_INITIALIZER;
+static char g_out_buf[16384];
+static int64_t g_out_len = 0;
+static int64_t g_click_count = 0;
+static int g_main_executed = 0;
+
+void jav_android_append_output(const char *data, int64_t len) {
+    if (!data || len <= 0) return;
+    pthread_mutex_lock(&g_out_lock);
+    int64_t space = (int64_t)sizeof(g_out_buf) - 1 - g_out_len;
+    if (space > 0) {
+        int64_t n = len < space ? len : space;
+        memcpy(g_out_buf + g_out_len, data, (size_t)n);
+        g_out_len += n;
+        g_out_buf[g_out_len] = '\0';
+    }
+    pthread_mutex_unlock(&g_out_lock);
+}
+
+static void jni_on_create(JNIEnv *env, jclass cls, jobject activity) {
+    (void)cls;
+    if (g_activity_global) {
+        (*env)->DeleteGlobalRef(env, g_activity_global);
+        g_activity_global = NULL;
+    }
+    if (activity) g_activity_global = (*env)->NewGlobalRef(env, activity);
+    jav_android_init();
+    jav_rt_init();
+    pthread_mutex_lock(&g_out_lock);
+    g_out_len = 0;
+    g_out_buf[0] = '\0';
+    g_click_count = 0;
+    g_main_executed = 0;
+    pthread_mutex_unlock(&g_out_lock);
+
+    jav_android_dispatch_lifecycle(JAV_AND_EV_CREATE);
+    if (jav_fn___jav_main) {
+        __android_log_print(ANDROID_LOG_INFO, "JAV", "Executing native ARM64 jav_fn___jav_main()...");
+        int64_t rc = jav_fn___jav_main();
+        g_main_executed = 1;
+        __android_log_print(ANDROID_LOG_INFO, "JAV", "jav_fn___jav_main() exited with rc=%lld", (long long)rc);
+    } else {
+        const char *msg = "Native libjav_app.so loaded (no user entry symbol linked).\n";
+        jav_android_append_output(msg, (int64_t)strlen(msg));
+        __android_log_print(ANDROID_LOG_INFO, "JAV", "%s", msg);
+    }
+}
+
+static void jni_on_start(JNIEnv *env, jclass cls)   { (void)env; (void)cls; jav_android_dispatch_lifecycle(JAV_AND_EV_START); }
+static void jni_on_resume(JNIEnv *env, jclass cls)  { (void)env; (void)cls; jav_android_dispatch_lifecycle(JAV_AND_EV_RESUME); }
+static void jni_on_pause(JNIEnv *env, jclass cls)   { (void)env; (void)cls; jav_android_dispatch_lifecycle(JAV_AND_EV_PAUSE); }
+static void jni_on_stop(JNIEnv *env, jclass cls)    { (void)env; (void)cls; jav_android_dispatch_lifecycle(JAV_AND_EV_STOP); }
+static void jni_on_restart(JNIEnv *env, jclass cls) { (void)env; (void)cls; jav_android_dispatch_lifecycle(JAV_AND_EV_RESTART); }
+
+static void jni_on_destroy(JNIEnv *env, jclass cls) {
+    (void)cls;
+    jav_android_dispatch_lifecycle(JAV_AND_EV_DESTROY);
+    if (g_activity_global && env) {
+        (*env)->DeleteGlobalRef(env, g_activity_global);
+        g_activity_global = NULL;
+    }
+    if (g_main_executed) {
+        jav_rt_shutdown();
+        g_main_executed = 0;
+    }
+    jav_android_shutdown();
+}
+
+static void jni_dispatch_click(JNIEnv *env, jclass cls, jlong handle_id) {
+    (void)env; (void)cls;
+    pthread_mutex_lock(&g_out_lock);
+    g_click_count++;
+    int64_t cc = g_click_count;
+    pthread_mutex_unlock(&g_out_lock);
+    __android_log_print(ANDROID_LOG_INFO, "JAV", "Native click callback id=%lld count=%lld", (long long)handle_id, (long long)cc);
+}
+
+static jstring jni_get_output_log(JNIEnv *env, jclass cls) {
+    (void)cls;
+    pthread_mutex_lock(&g_out_lock);
+    jstring res = (*env)->NewStringUTF(env, g_out_buf);
+    pthread_mutex_unlock(&g_out_lock);
+    return res;
+}
+
+static jlong jni_get_click_count(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    pthread_mutex_lock(&g_out_lock);
+    jlong cc = (jlong)g_click_count;
+    pthread_mutex_unlock(&g_out_lock);
+    return cc;
+}
+
+static const JNINativeMethod g_jav_methods[] = {
+    { "javOnCreate",      "(L" JAV_ANDROID_ACTIVITY_CLASS ";)V", (void *)jni_on_create },
+    { "javOnStart",       "()V",                                 (void *)jni_on_start },
+    { "javOnResume",      "()V",                                 (void *)jni_on_resume },
+    { "javOnPause",       "()V",                                 (void *)jni_on_pause },
+    { "javOnStop",        "()V",                                 (void *)jni_on_stop },
+    { "javOnRestart",     "()V",                                 (void *)jni_on_restart },
+    { "javOnDestroy",     "()V",                                 (void *)jni_on_destroy },
+    { "javDispatchClick", "(J)V",                                (void *)jni_dispatch_click },
+    { "javGetOutputLog",  "()Ljava/lang/String;",                (void *)jni_get_output_log },
+    { "javGetClickCount", "()J",                                 (void *)jni_get_click_count },
+};
 
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     (void)reserved;
     g_jvm = vm;
+    JNIEnv *env = NULL;
+    if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK || !env) {
+        return JNI_ERR;
+    }
+    jclass cls = (*env)->FindClass(env, JAV_ANDROID_ACTIVITY_CLASS);
+    if (!cls) {
+        __android_log_print(ANDROID_LOG_ERROR, "JAV", "Failed to find class %s", JAV_ANDROID_ACTIVITY_CLASS);
+        return JNI_ERR;
+    }
+    if ((*env)->RegisterNatives(env, cls, g_jav_methods, (jint)(sizeof(g_jav_methods) / sizeof(g_jav_methods[0]))) < 0) {
+        __android_log_print(ANDROID_LOG_ERROR, "JAV", "RegisterNatives failed for %s", JAV_ANDROID_ACTIVITY_CLASS);
+        (*env)->DeleteLocalRef(env, cls);
+        return JNI_ERR;
+    }
+    (*env)->DeleteLocalRef(env, cls);
     jav_android_init();
+    __android_log_print(ANDROID_LOG_INFO, "JAV", "JNI_OnLoad complete (Android ABI v%d, RegisterNatives OK)", JAV_ANDROID_ABI_VERSION);
     return JNI_VERSION_1_6;
 }
 
@@ -217,22 +346,5 @@ JNIEXPORT void JNICALL JNI_OnUnload(JavaVM *vm, void *reserved) {
     }
     jav_android_shutdown();
     g_jvm = NULL;
-}
-
-void jav_android_jni_on_create(JNIEnv *env, jobject activity) {
-    if (g_activity_global) {
-        (*env)->DeleteGlobalRef(env, g_activity_global);
-        g_activity_global = NULL;
-    }
-    if (activity) g_activity_global = (*env)->NewGlobalRef(env, activity);
-    jav_android_dispatch_lifecycle(JAV_AND_EV_CREATE);
-}
-
-void jav_android_jni_on_destroy(JNIEnv *env) {
-    jav_android_dispatch_lifecycle(JAV_AND_EV_DESTROY);
-    if (g_activity_global && env) {
-        (*env)->DeleteGlobalRef(env, g_activity_global);
-        g_activity_global = NULL;
-    }
 }
 #endif

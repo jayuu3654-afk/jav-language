@@ -2,6 +2,22 @@
 
 All notable changes to the JAV programming language are documented here.
 
+## [1.6.0] - 2026-12-27
+
+**Real Native Android ARM64 JAV Execution, JNI `RegisterNatives`, & Live Android 15 Verification (Android ABI v2; Linux ABI remains v9).**
+
+### Added
+- **Real User JAV -> ARM64 -> `libjav_app.so` Pipeline (`android/builder.py`)**: Compiles `src/main.jav` through JAV's lexer, parser, IR, and `Arm64AAPCS64Backend(is_library=True)`, links it with 7 core Bionic-compatible C runtime files (`jav_rt.c`, `jav_stdlib.c`, `jav_async.c`, `jav_thread.c`, `jav_sys.c`, `jav_gui.c`, `jav_android_jni.c`) + `jav_android_stubs.c` via NDK `aarch64-linux-android<min_sdk>-clang -shared -fPIC -Wl,--no-undefined` into `lib/arm64-v8a/libjav_app.so`.
+- **JNI `RegisterNatives` & Logcat/UI Output (`native/runtime/src/jav_android_jni.c`, `jav_rt.c`, `android/project.py`)**: Registers 10 native methods onto `JavBootstrapActivity` in `JNI_OnLoad`, executes real compiled ARM64 `jav_fn___jav_main()` on startup, routes `show` output to Android logcat (`tag: JAV`) AND the Activity's native `TextView` via `javGetOutputLog()`, and delivers native button clicks via `javDispatchClick()` / `javGetClickCount()`.
+- **Android Bionic Compatibility Shims (`native/runtime/src/jav_android_stubs.c`)**: Honest runtime errors for desktop-only OpenSSL HTTP/TLS/WS not yet cross-built for Android (zero undefined symbols, zero fake success).
+- **Live Hardware Verification (CPH2617, Android 15 / API 35, `arm64-v8a`)**: Built, signed (94,684 bytes), installed, launched, and verified real `add(19, 23) = 42` and recursive `fib(10) = 55` in `adb logcat -s JAV`.
+
+### Fixed
+- **`native/backend/arm64_aapcs64.py`**: Moved `.Lstr_obj_*` descriptors from `.section .rodata` to `.section .data.rel.ro` for PIC `-shared` Android `.so` compatibility (eliminates `R_AARCH64_ABS64` linker error), added `is_library=True`, and added missing `IROp.TO_TEXT`, `IROp.TYPE_OF`, and `IROp.STR_LEN` codegen (caught live on Android 15 hardware!).
+
+### Changed
+- Bumped version to **`1.6.0`** and `JAV_ANDROID_ABI_VERSION` to **`2`** (Linux `JAV_RT_ABI_VERSION` remains **`9`**).
+
 ## [1.5.0] - 2026-12-27
 
 **Android Application Framework, Toolchain Detection, JNI Bridge & Direct APK Pipeline (Linux ABI remains v9).**

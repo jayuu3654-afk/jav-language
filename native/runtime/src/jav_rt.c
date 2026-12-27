@@ -1821,6 +1821,41 @@ void jav_rt_expect_none(int64_t tag, const char *filename, int64_t line) {
 
 /* ---------- I/O ---------- */
 
+#ifdef __ANDROID__
+#include <android/log.h>
+extern void jav_android_append_output(const char *data, int64_t len);
+
+static _Thread_local char g_and_line_buf[4096];
+static _Thread_local int64_t g_and_line_len = 0;
+
+static void and_buf_append(const char *data, int64_t len) {
+    if (!data || len <= 0) return;
+    int64_t space = (int64_t)sizeof(g_and_line_buf) - 1 - g_and_line_len;
+    if (space > 0) {
+        int64_t n = len < space ? len : space;
+        memcpy(g_and_line_buf + g_and_line_len, data, (size_t)n);
+        g_and_line_len += n;
+        g_and_line_buf[g_and_line_len] = '\0';
+    }
+}
+
+void jav_rt_show_item(int64_t bits, int64_t tag) {
+    JavStr *s = jav_rt_format_value(bits, tag, 0);
+    and_buf_append(s->data, s->length);
+    jav_rt_str_release(s);
+}
+
+void jav_rt_show_sep(void) { and_buf_append(" ", 1); }
+
+void jav_rt_show_nl(void) {
+    g_and_line_buf[g_and_line_len] = '\0';
+    __android_log_print(ANDROID_LOG_INFO, "JAV", "%s", g_and_line_buf);
+    jav_android_append_output(g_and_line_buf, g_and_line_len);
+    jav_android_append_output("\n", 1);
+    g_and_line_len = 0;
+    g_and_line_buf[0] = '\0';
+}
+#else
 void jav_rt_show_item(int64_t bits, int64_t tag) {
     JavStr *s = jav_rt_format_value(bits, tag, 0);
     fwrite(s->data, 1, (size_t)s->length, stdout);
@@ -1829,6 +1864,7 @@ void jav_rt_show_item(int64_t bits, int64_t tag) {
 
 void jav_rt_show_sep(void) { fputc(' ', stdout); }
 void jav_rt_show_nl(void)  { fputc('\n', stdout); fflush(stdout); }
+#endif
 
 JavStr *jav_rt_ask(JavStr *prompt) {
     if (prompt && prompt->length > 0) {

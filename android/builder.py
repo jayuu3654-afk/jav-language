@@ -150,39 +150,79 @@ def build_android_apk(
         "d8 dex",
     )
 
-    # 5. Cross-compile real arm64-v8a native JNI library (`libjav_app.so`) when Android NDK is installed
+    # 5. Compile REAL user JAV source (`src/main.jav`) -> ARM64 AAPCS64 -> Android `libjav_app.so`
     native_so_bundled = False
     bundled_abis: list[str] = []
     if tc.can_compile_native_arm64:
-        jni_src = Path(__file__).resolve().parent.parent / "native" / "runtime" / "src" / "jav_android_jni.c"
-        jni_inc = Path(__file__).resolve().parent.parent / "native" / "runtime" / "include"
-        if jni_src.is_file() and tc.ndk_clang_arm64:
-            so_dir = build_dir / "jniLibs" / "arm64-v8a"
-            so_dir.mkdir(parents=True, exist_ok=True)
-            so_out = so_dir / "libjav_app.so"
-            opt_flag = "-O2" if release else "-O0"
-            _run(
-                [
-                    tc.ndk_clang_arm64,
-                    "-shared",
-                    "-fPIC",
-                    "-std=c11",
-                    opt_flag,
-                    "-Wall",
-                    "-Wextra",
-                    f"-I{jni_inc}",
-                    str(jni_src),
-                    "-o",
-                    str(so_out),
-                    "-llog",
-                ],
-                "NDK clang arm64-v8a libjav_app.so",
+        repo_root = Path(__file__).resolve().parent.parent
+        rt_inc = repo_root / "native" / "runtime" / "include"
+        rt_files = [
+            repo_root / "native" / "runtime" / "src" / n
+            for n in (
+                "jav_rt.c",
+                "jav_stdlib.c",
+                "jav_async.c",
+                "jav_thread.c",
+                "jav_sys.c",
+                "jav_gui.c",
+                "jav_android_jni.c",
+                "jav_android_stubs.c",
             )
-            native_so_bundled = so_out.is_file()
-            if native_so_bundled:
-                bundled_abis.append("arm64-v8a")
+        ]
+        # Prefer NDK clang matching declared min_sdk
+        ndk_clang = tc.ndk_clang_arm64
+        if tc.ndk_root:
+            bin_dir = Path(tc.ndk_root) / "toolchains" / "llvm" / "prebuilt" / "linux-x86_64" / "bin"
+            exact = bin_dir / f"aarch64-linux-android{cfg.min_sdk}-clang"
+            if exact.is_file():
+                ndk_clang = str(exact)
+
+        entry_jav = project_dir / cfg.entry
+        jav_inputs: list[str] = []
+        if entry_jav.is_file():
+            from native.backend.arm64_aapcs64 import Arm64AAPCS64Backend
+            from native.executable import compile_source_to_ir
+
+            ir_mod = compile_source_to_ir(
+                entry_jav.read_text(encoding="utf-8"),
+                filename=str(entry_jav.name),
+                opt_level=2 if release else 1,
+            )
+            asm_text = Arm64AAPCS64Backend().emit_assembly(ir_mod, is_library=True)
+            asm_path = build_dir / "jav_app_arm64.s"
+            asm_path.write_text(asm_text, encoding="utf-8")
+            jav_inputs.append(str(asm_path))
         else:
-            warnings.append("NDK detected, but jav_android_jni.c was not found.")
+            warnings.append(f"Entry file '{cfg.entry}' not found; linking JNI runtime only.")
+
+        act_cls_jni = f"{cfg.package_id.replace('.', '/')}/JavBootstrapActivity"
+        so_dir = build_dir / "jniLibs" / "arm64-v8a"
+        so_dir.mkdir(parents=True, exist_ok=True)
+        so_out = so_dir / "libjav_app.so"
+        opt_flag = "-O2" if release else "-O1"
+        _run(
+            [
+                ndk_clang,  # type: ignore[list-item]
+                "-shared",
+                "-fPIC",
+                "-std=c11",
+                opt_flag,
+                "-Wl,--no-undefined",
+                f'-DJAV_ANDROID_ACTIVITY_CLASS="{act_cls_jni}"',
+                f"-I{rt_inc}",
+                *jav_inputs,
+                *(str(p) for p in rt_files),
+                "-o",
+                str(so_out),
+                "-lm",
+                "-llog",
+                "-ldl",
+            ],
+            "NDK clang arm64-v8a libjav_app.so",
+        )
+        native_so_bundled = so_out.is_file()
+        if native_so_bundled:
+            bundled_abis.append("arm64-v8a")
     else:
         warnings.append(
             "Android NDK is not installed: APK contains the verified Java bootstrap & DEX shell "

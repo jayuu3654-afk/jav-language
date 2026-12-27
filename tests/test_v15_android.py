@@ -149,7 +149,7 @@ static void cb(int ev, void *ctx) {
 }
 
 int main(void) {
-    assert(jav_android_abi_version() == 1);
+    assert(jav_android_abi_version() == 2);
     assert(jav_android_init() == 1);
     assert(jav_android_init() == 0); /* duplicate init guarded */
     assert(jav_android_is_initialized() == 1);

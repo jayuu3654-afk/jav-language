@@ -46,14 +46,12 @@ public class JavBootstrapActivity extends Activity {{
     private static native void javOnRestart();
     private static native void javOnDestroy();
     private static native void javDispatchClick(long handleId);
+    private static native String javGetOutputLog();
+    private static native long javGetClickCount();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {{
         super.onCreate(savedInstanceState);
-        if (sNativeLoaded) {{
-            javOnCreate(this);
-            return;
-        }}
         ScrollView scroll = new ScrollView(this);
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
@@ -65,14 +63,35 @@ public class JavBootstrapActivity extends Activity {{
         title.setTextColor(Color.parseColor("#111827"));
         layout.addView(title);
 
-        TextView info = new TextView(this);
-        info.setText("JAV v1.5.0 Android Bootstrap Shell.\\nNative libjav_app.so was not bundled (Android NDK was absent during build).");
-        info.setPadding(0, 24, 0, 32);
-        layout.addView(info);
+        TextView outputView = new TextView(this);
+        outputView.setTextSize(15f);
+        outputView.setPadding(0, 24, 0, 32);
+
+        if (sNativeLoaded) {{
+            javOnCreate(this);
+            String nativeOut = javGetOutputLog();
+            outputView.setText(nativeOut != null && !nativeOut.isEmpty()
+                ? "Native ARM64 JAV Output:\\n\\n" + nativeOut
+                : "Native ARM64 libjav_app.so executed (no output printed).");
+        }} else {{
+            outputView.setText("JAV v1.6.0 Android Bootstrap Shell.\\nNative libjav_app.so was not loaded.");
+        }}
+        layout.addView(outputView);
+
+        TextView clickStatus = new TextView(this);
+        clickStatus.setText("Native clicks: 0");
+        clickStatus.setPadding(0, 8, 0, 16);
+        layout.addView(clickStatus);
 
         Button btn = new Button(this);
-        btn.setText("Check Status");
-        btn.setOnClickListener(v -> Toast.makeText(this, "JAV Bootstrap Active", Toast.LENGTH_SHORT).show());
+        btn.setText("Trigger Native JNI Callback");
+        btn.setOnClickListener(v -> {{
+            if (sNativeLoaded) {{
+                javDispatchClick(1L);
+                clickStatus.setText("Native clicks: " + javGetClickCount());
+                Toast.makeText(this, "JNI callback #" + javGetClickCount(), Toast.LENGTH_SHORT).show();
+            }}
+        }});
         layout.addView(btn);
 
         scroll.addView(layout);

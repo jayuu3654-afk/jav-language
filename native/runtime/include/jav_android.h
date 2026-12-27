@@ -17,7 +17,7 @@ extern "C" {
  * Linux ABI remains v9 (zero breaking changes to Linux/Qt executables).
  */
 
-#define JAV_ANDROID_ABI_VERSION 1
+#define JAV_ANDROID_ABI_VERSION 2
 
 /* Lifecycle states (strict ordering) */
 #define JAV_AND_STATE_NONE      0
