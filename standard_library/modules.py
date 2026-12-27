@@ -14,6 +14,14 @@ from standard_library.concurrency_mod import build_concurrency_module
 from standard_library.files_mod import build_files_module
 from standard_library.http_mod import build_http_module
 from standard_library.json_mod import build_json_module
+from standard_library.system_mods import (
+    build_environment_module,
+    build_ffi_module,
+    build_os_module,
+    build_platform_module,
+    build_process_module,
+    build_system_module,
+)
 from standard_library.builtins import (
     _builtin_abs_val,
     _builtin_ceil_num,
@@ -214,6 +222,12 @@ STDLIB_FACTORIES: dict[str, Any] = {
     "json": build_json_module,
     "http": build_http_module,
     "concurrency": build_concurrency_module,
+    "ffi": build_ffi_module,
+    "os": build_os_module,
+    "process": build_process_module,
+    "environment": build_environment_module,
+    "platform": build_platform_module,
+    "system": build_system_module,
 }
 
 

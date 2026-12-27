@@ -84,7 +84,10 @@ class ASTLowerer:
         self._fn_sigs: dict[str, _FnSig] = {}          # ir_name -> _FnSig
         self._local_fn_map: dict[str, str] = {}        # local fn name -> ir_name (per unit)
         self._module_exports: dict[str, dict[str, str]] = {}  # alias -> {fn_name: ir_name}
-        self._stdlib_imports: dict[str, str] = {}      # alias -> stdlib module name (`math`/`files`/`json`)
+        self._module_globals: dict[str, tuple[str, IRType]] = {}  # local var -> (global_sym, IRType)
+        self._imported_globals: dict[str, dict[str, tuple[str, IRType]]] = {}  # alias -> {var: (global_sym, IRType)}
+        self._globals_seen: set[str] = set()
+        self._stdlib_imports: dict[str, str] = {}      # alias -> stdlib module name
         self._list_elem_types: dict[str, IRType] = {}  # var_name -> element type
         self._dict_key_types: dict[str, IRType] = {}   # var_name -> key type
         self._dict_val_types: dict[str, IRType] = {}   # var_name -> fallback val type
@@ -215,6 +218,28 @@ class ASTLowerer:
                 elif fn_stmt.return_type is None:
                     sig.return_type = self._infer_return_type(fn_stmt, sig)
 
+        # Pre-register top-level variables in dependency modules as real shared `.bss` globals
+        unit_global_maps: dict[int, dict[str, tuple[str, IRType]]] = {}
+        for unit in ordered_units:
+            uid = id(unit)
+            if unit is entry_unit:
+                unit_global_maps[uid] = {}
+                continue
+            gmap: dict[str, tuple[str, IRType]] = {}
+            for st in unit_top_stmts[uid]:
+                if isinstance(st, SetStmt) and isinstance(st.target, Identifier):
+                    vname = st.target.name
+                    if vname in gmap:
+                        continue
+                    ann_t = map_annotation_to_ir(st.type_annotation) if st.type_annotation else None
+                    gt = ann_t or self._quick_expr_type(st.value) or IRType.I64
+                    gsym = mangle_function_name(unit.logical_name, f"glob_{vname}")
+                    gmap[vname] = (gsym, gt)
+                    if gsym not in self._globals_seen:
+                        self._globals_seen.add(gsym)
+                        self.ir_module.globals.append((gsym, gt))
+            unit_global_maps[uid] = gmap
+
         # Pass 2: lower dependency functions and optional dependency init functions
         init_fn_names: list[str] = []
         for unit in ordered_units:
@@ -224,6 +249,8 @@ class ASTLowerer:
             self.filename = str(unit.path) if unit.path else self.filename
             self._local_fn_map = unit_local_fns[uid]
             self._module_exports = unit_imports[uid]
+            self._module_globals = unit_global_maps[uid]
+            self._imported_globals = {alias: unit_global_maps.get(id(dep), {}) for alias, dep in unit.imports}
             self._stdlib_imports = dict(unit.stdlib_imports)
             for fn_stmt, ir_name in unit_fn_stmts[uid]:
                 self._lower_function(fn_stmt, self._fn_sigs[ir_name])
@@ -264,6 +291,8 @@ class ASTLowerer:
         self.filename = str(entry_unit.path) if entry_unit.path else self.filename
         self._local_fn_map = unit_local_fns[euid]
         self._module_exports = unit_imports[euid]
+        self._module_globals = {}
+        self._imported_globals = {alias: unit_global_maps.get(id(dep), {}) for alias, dep in entry_unit.imports}
         self._stdlib_imports = dict(entry_unit.stdlib_imports)
         for fn_stmt, ir_name in unit_fn_stmts[euid]:
             self._lower_function(fn_stmt, self._fn_sigs[ir_name])
@@ -938,6 +967,26 @@ class ASTLowerer:
                         if val_slot.index in self._slot_task_dict_fields:
                             self._var_task_dict_fields[name] = dict(self._slot_task_dict_fields[val_slot.index])
                     return
+                # Write to module-level shared `.bss` global inside a dependency module's `__init`
+                if (
+                    name in self._module_globals
+                    and self._cur_fn is not None
+                    and self._cur_fn.name.endswith("___init")
+                ):
+                    gsym, gt = self._module_globals[name]
+                    if gt == IRType.F64 and val_slot.ir_type == IRType.I64:
+                        val_slot = self._cast_to_f64(val_slot, line, col)
+                    self._emit(
+                        IRInstr(
+                            op=IROp.GLOBAL_SET,
+                            args=(val_slot.index,),
+                            arg_types=(gt,),
+                            extra=gsym,
+                            line=line,
+                            column=col,
+                        )
+                    )
+                    return
                 existing = self._vars.get(name)
                 if existing is not None and existing.ir_type == val_slot.ir_type:
                     self._emit(IRInstr(op=IROp.COPY, dst=existing.index, args=(val_slot.index,), ir_type=existing.ir_type, line=line, column=col))
@@ -1020,6 +1069,24 @@ class ASTLowerer:
                 return
 
             if isinstance(stmt.target, MemberExpr):
+                # Explicit cross-module mutable global write: `set mod.count to ...`
+                if isinstance(stmt.target.target, Identifier):
+                    imp_globs = self._imported_globals.get(stmt.target.target.name)
+                    if imp_globs and stmt.target.name in imp_globs:
+                        gsym, gt = imp_globs[stmt.target.name]
+                        if gt == IRType.F64 and val_slot.ir_type == IRType.I64:
+                            val_slot = self._cast_to_f64(val_slot, line, col)
+                        self._emit(
+                            IRInstr(
+                                op=IROp.GLOBAL_SET,
+                                args=(val_slot.index,),
+                                arg_types=(gt,),
+                                extra=gsym,
+                                line=line,
+                                column=col,
+                            )
+                        )
+                        return
                 container = self._lower_expr(stmt.target.target)
                 if container.ir_type != IRType.DICT:
                     self._unsupported("member assignment on non-dictionary", line, col)
@@ -1452,6 +1519,11 @@ class ASTLowerer:
                         self._slot_task_dict_fields[dst.index] = dict(self._var_task_dict_fields[expr.name])
                 return dst
             slot = self._vars.get(expr.name)
+            if slot is None and expr.name in self._module_globals:
+                gsym, gt = self._module_globals[expr.name]
+                dst = self._cur_fn.new_slot(f"__gget_{expr.name}", gt)  # type: ignore[union-attr]
+                self._emit(IRInstr(op=IROp.GLOBAL_GET, dst=dst.index, extra=gsym, ir_type=gt, line=line, column=col))
+                return dst
             if slot is None:
                 raise JavNativeCompileError(
                     f"Unknown variable: {expr.name}",
@@ -1606,6 +1678,13 @@ class ASTLowerer:
                 if std_mod and expr.name in NATIVE_STDLIB_CONSTANTS.get(std_mod, {}):
                     ct, cv = NATIVE_STDLIB_CONSTANTS[std_mod][expr.name]
                     return self._emit_const(ct, cv, line=line, col=col)
+                # Explicit cross-module shared global read: `mod.count`
+                imp_globs = self._imported_globals.get(expr.target.name)
+                if imp_globs and expr.name in imp_globs:
+                    gsym, gt = imp_globs[expr.name]
+                    dst = self._cur_fn.new_slot(f"__gget_{expr.name}", gt)  # type: ignore[union-attr]
+                    self._emit(IRInstr(op=IROp.GLOBAL_GET, dst=dst.index, extra=gsym, ir_type=gt, line=line, column=col))
+                    return dst
             container = self._lower_expr(expr.target)
             if container.ir_type != IRType.DICT:
                 self._unsupported(f"member access '.{expr.name}' on {container.ir_type.value}", line, col)
@@ -2081,6 +2160,18 @@ class ASTLowerer:
             arg_slots.append(self._emit_const(IRType.I64, 0, line=line, col=col))
         elif spec.c_symbol == "jav_rt_sem_new" and len(arg_slots) == 0:
             arg_slots.append(self._emit_const(IRType.I64, 1, line=line, col=col))
+        elif spec.c_symbol == "jav_rt_ptr_read_text" and len(arg_slots) == 1:
+            arg_slots.append(self._emit_const(IRType.I64, 0, line=line, col=col))
+        elif spec.c_symbol == "jav_rt_env_get" and len(arg_slots) == 1:
+            arg_slots.append(self._emit_const(IRType.STR, "", line=line, col=col))
+        elif spec.c_symbol == "jav_rt_proc_run":
+            if len(arg_slots) == 1:
+                empty_l = self._cur_fn.new_slot("__pargs", IRType.LIST)  # type: ignore[union-attr]
+                zero_c = self._emit_const(IRType.I64, 0, line=line, col=col)
+                self._emit(IRInstr(op=IROp.LIST_NEW, dst=empty_l.index, args=(zero_c.index,), ir_type=IRType.LIST, line=line, column=col))
+                arg_slots.append(empty_l)
+            if len(arg_slots) == 2:
+                arg_slots.append(self._emit_const(IRType.F64, 30.0, line=line, col=col))
         elif spec.c_symbol in ("jav_rt_http_get", "jav_rt_http_get_async"):
             if len(arg_slots) == 1:
                 arg_slots.append(self._emit_const(IRType.NONE, None, line=line, col=col))
@@ -2144,6 +2235,32 @@ class ASTLowerer:
             self._slot_task_result_type[dst.index] = IRType.BOOL
         elif spec.c_symbol == "jav_rt_channel_receive":
             self._slot_task_result_type[dst.index] = self._pending_type_hint or IRType.I64
+        elif spec.c_symbol == "jav_rt_os_stat":
+            self._slot_dict_fields[dst.index] = {
+                "exists": IRType.BOOL,
+                "is_file": IRType.BOOL,
+                "is_dir": IRType.BOOL,
+                "size": IRType.I64,
+                "mtime": IRType.I64,
+            }
+        elif spec.c_symbol == "jav_rt_proc_run":
+            self._slot_dict_fields[dst.index] = {
+                "exit_code": IRType.I64,
+                "stdout": IRType.STR,
+                "stderr": IRType.STR,
+                "timed_out": IRType.BOOL,
+            }
+        elif spec.c_symbol == "jav_rt_system_info":
+            self._slot_dict_fields[dst.index] = {
+                "os": IRType.STR,
+                "arch": IRType.STR,
+                "abi": IRType.STR,
+                "hostname": IRType.STR,
+                "cpu_count": IRType.I64,
+                "page_size": IRType.I64,
+                "pid": IRType.I64,
+                "cwd": IRType.STR,
+            }
 
         # Typed JSON literal inference: `json.parse('{"name": "Javed", "age": 16}')`
         if spec.c_symbol == "jav_rt_json_parse_val" and arg_exprs and isinstance(arg_exprs[0], LiteralExpr) and isinstance(arg_exprs[0].value, str):

@@ -15,6 +15,7 @@ class IRModule:
     filename: str
     functions: list[IRFunction] = field(default_factory=list)
     string_literals: list[str] = field(default_factory=list)
+    globals: list[tuple[str, IRType]] = field(default_factory=list)
     _str_index: dict[str, int] = field(default_factory=dict)
 
     def intern_string(self, value: str) -> int:

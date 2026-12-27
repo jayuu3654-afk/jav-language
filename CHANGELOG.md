@@ -2,6 +2,24 @@
 
 All notable changes to the JAV programming language are documented here.
 
+## [1.1.0] - 2026-12-27
+
+**Native Systems, C FFI, OS Integration, Shared Libraries & Cross-Module Globals (`ABI v6`).**
+
+### Added
+- **Native C FFI (`native/runtime/src/jav_sys.c` — zero `libffi-dev` dependency)**: Direct System V AMD64 dispatcher (`dlopen`/`dlsym`/`dlclose`) with validated signatures (`void`, `i64`, `i32`, `bool`, `f64`, `cstr`, `ptr`, up to 6 args). Supports `libm.so.6`, `libc.so.6`, and custom C/JAV shared libraries; retains parent `JavFfiLib` while any `JavFfiFn` is live; rejects missing symbols and mismatched signatures before calling. Mirrored in Python (`standard_library/system_mods.py`).
+- **Controlled Opaque Native Pointers (`JavPtr`, `JAV_TAG_PTR = 13`)**: Explicit ownership tracking (`borrowed`, `owned`, `external`), zero-initialized `alloc`, `free` (rejecting null, double-free, and borrowed/external frees), and bounds-checked `read_i64`/`write_i64`/`read_f64`/`write_f64`/`write_text`/`read_text`.
+- **Platform Abstraction Layer (`native/runtime/include/jav_platform.h`) & System Modules**: Added `os`, `process`, `environment`, `platform`, and `system` modules natively and in Python Interpreter/VM. `process.run`/`os.run` uses `fork()` + `execvp()` argument arrays (`shell=False`), timeouts with `SIGKILL`, and 4 MB output caps (**zero shell injection**).
+- **Native Static & Shared Library Builds**: Added `jav build lib.jav --target static-lib` (`.a`) and `jav build lib.jav --target shared-lib` (`-fPIC` `.so` + `libjav_rt_pic.a`), exporting `jav_fn_<name>` and `jav_lib_abi_version() == 6` with build metadata.
+- **Cross-Module Shared Mutable Globals (3-Way Parity)**: Added `GLOBAL_GET`/`GLOBAL_SET` IR ops + `.bss` `jav_glob_*` storage in native backend (with ARC retain/release & shutdown cleanup) and live `JavModule.env` backing in Interpreter and VM.
+- **ARM64 Stage B Codegen**: Extended `native/backend/arm64_aapcs64.py` with `MOD_I64`, `POW_I64`, `LIST_*`, `DICT_*`, `TRY_*`/`EXC_*`, `CELL_*`, `CLOSURE_*`, `GLOBAL_GET`/`SET`, `GC_COLLECT`, and `STDLIB_CALL` (honestly labeled **experimental/code-gen-only** since `aarch64-linux-gnu-as`/`gcc`/`qemu-aarch64` are absent on host).
+- **Debugger Metadata Sidecar**: Debug builds (`--debug`) emit `.javdebug.json` with function ranges, parameter names, and GP/XMM/stack slot locations, inspectable via `jav inspect-native <exe> --debug-info`.
+- **Global Short CLI & Auto-Subfolder Lookup**: Updated `jav.py` with optional `.jav` extension and unique subfolder auto-discovery (`jav run check`, `jav test check`, `jav check check`), plus updated `editors/vscode-jav/package.json` to `1.0.0`.
+- **New Docs & Benchmarks**: Added `docs/ffi-guide.md`, `docs/os-integration.md`, `docs/native-libraries.md`, `docs/thread-safety.md`, `benchmarks/benchmark_v11.py`, and `tests/test_v11_systems.py`.
+
+### Changed
+- Bumped version to **`1.1.0`** and `JAV_RT_ABI_VERSION` to **`6`** (links `-ldl`).
+
 ## [1.0.0] - 2026-12-27
 
 **First Stable Language Release (Linux x86-64 primary native target; ARM64 experimental/partial).**

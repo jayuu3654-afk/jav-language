@@ -16,13 +16,18 @@ from compiler import __version__
 from native.backend import select_backend
 from native.diagnostics import JavNativeCompileError
 from native.ir import IRModule, optimize_ir_module, verify_ir_module
-from native.linker import ensure_native_runtime, link_executable
+from native.linker import (
+    build_shared_library,
+    build_static_library,
+    ensure_native_runtime,
+    link_executable,
+)
 from native.lowering import lower_module_graph, lower_source_to_ir
 from native.modules import load_module_graph
 from native.ownership import insert_arc_in_module, verify_ownership
 from native.target import TargetTriple, detect_host_target
 
-JAV_NATIVE_ABI_VERSION = 5
+JAV_NATIVE_ABI_VERSION = 6
 
 
 @dataclass(frozen=True)
@@ -78,10 +83,11 @@ def compile_to_native(
     use_regalloc: bool = True,
     sanitize_address: bool = False,
     emit_asm_only: bool = False,
+    target_kind: str = "executable",
     target: TargetTriple | None = None,
     search_paths: list[Path] | None = None,
 ) -> NativeBuildResult:
-    """Compile a `.jav` source file (and local module deps) into a native executable or `.s` asm."""
+    """Compile a `.jav` source file (and local module deps) into an executable, static lib, shared lib, or `.s` asm."""
     t_start = time.perf_counter()
     resolved_src = source_path.resolve()
     if not resolved_src.is_file():
@@ -96,10 +102,22 @@ def compile_to_native(
         raise JavNativeCompileError(
             f"Unsupported native target: '{tgt.triple}'.",
             filename=str(source_path),
-            suggestion="Supported targets in v0.9.0: x86_64-linux-sysv, aarch64-linux-aapcs64.",
+            suggestion="Supported targets in v1.1.0: x86_64-linux-sysv (stable), aarch64-linux-aapcs64 (experimental/partial).",
         )
 
-    default_out = source_path.with_suffix(".s") if emit_asm_only else source_path.with_suffix("")
+    if target_kind not in ("executable", "static-lib", "shared-lib"):
+        raise JavNativeCompileError(f"Unknown native build target kind: '{target_kind}'.")
+
+    is_lib = target_kind in ("static-lib", "shared-lib")
+    use_pic = target_kind == "shared-lib"
+    if emit_asm_only:
+        default_out = source_path.with_suffix(".s")
+    elif target_kind == "static-lib":
+        default_out = source_path.with_name(f"lib{source_path.stem}.a")
+    elif target_kind == "shared-lib":
+        default_out = source_path.with_name(f"lib{source_path.stem}.so")
+    else:
+        default_out = source_path.with_suffix("")
     out_exe = (output_path or default_out).resolve()
     if out_exe.exists() and out_exe.is_dir():
         raise JavNativeCompileError(
@@ -119,32 +137,57 @@ def compile_to_native(
     verify_ir_module(ir_mod)
     verify_ownership(ir_mod)
 
-    asm_source = backend.emit_assembly(ir_mod, debug=debug, use_regalloc=use_regalloc)
+    if type(backend).__name__ == "X86_64SysVBackend":
+        asm_source = backend.emit_assembly(
+            ir_mod,
+            debug=debug,
+            use_regalloc=use_regalloc,
+            is_library=is_lib,
+            pic=use_pic,
+        )
+    else:
+        asm_source = backend.emit_assembly(ir_mod, debug=debug, use_regalloc=use_regalloc)
     if emit_asm_only:
         out_exe.write_text(asm_source, encoding="utf-8")
     else:
         with tempfile.TemporaryDirectory(prefix="jav_obj_") as tmp:
             obj_path = Path(tmp) / "module.o"
             backend.assemble(asm_source, obj_path, debug=debug)
-            runtime_lib = ensure_native_runtime(debug=debug, sanitize_address=sanitize_address)
-            link_executable(
-                obj_path,
-                out_exe,
-                runtime_lib=runtime_lib,
-                debug=debug,
-                sanitize_address=sanitize_address,
-            )
+            if target_kind == "static-lib":
+                build_static_library(obj_path, out_exe)
+            elif target_kind == "shared-lib":
+                runtime_lib = ensure_native_runtime(debug=debug, sanitize_address=sanitize_address, pic=True)
+                build_shared_library(obj_path, out_exe, runtime_lib=runtime_lib, debug=debug)
+            else:
+                runtime_lib = ensure_native_runtime(debug=debug, sanitize_address=sanitize_address)
+                link_executable(
+                    obj_path,
+                    out_exe,
+                    runtime_lib=runtime_lib,
+                    debug=debug,
+                    sanitize_address=sanitize_address,
+                )
 
     elapsed_ms = (time.perf_counter() - t_start) * 1000.0
     size_bytes = out_exe.stat().st_size
     ir_count = sum(len(b.instructions) for f in ir_mod.functions for b in f.blocks)
     module_names = tuple(u.logical_name for u in ordered_units)
     regalloc_stats = dict(getattr(backend, "last_regalloc_stats", {}))
+    exported_syms = [f"jav_fn_{f.name}" for f in ir_mod.functions if not f.is_entry and not f.name.startswith("__")]
+    if is_lib:
+        exported_syms.append("jav_lib_abi_version")
+
+    debug_info = list(getattr(backend, "last_debug_info", []))
+    debug_info_file: Path | None = None
+    if debug and debug_info:
+        debug_info_file = out_exe.parent / f"{out_exe.name}.javdebug.json"
+        debug_info_file.write_text(json.dumps({"abi_version": JAV_NATIVE_ABI_VERSION, "functions": debug_info}, indent=2) + "\n", encoding="utf-8")
 
     meta: dict[str, Any] = {
         "compiler": "JAV Native Compiler",
         "compiler_version": __version__,
         "abi_version": JAV_NATIVE_ABI_VERSION,
+        "target_kind": target_kind,
         "source_file": str(source_path),
         "executable": str(out_exe),
         "target_triple": tgt.triple,
@@ -158,12 +201,16 @@ def compile_to_native(
         "regalloc_stats": regalloc_stats,
         "sanitize_address": sanitize_address,
         "modules": list(module_names),
+        "exported_symbols": exported_syms,
+        "globals": [g for g, _ in ir_mod.globals],
         "functions": len(ir_mod.functions),
         "ir_instructions": ir_count,
         "executable_bytes": size_bytes,
         "compile_time_ms": round(elapsed_ms, 2),
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
     }
+    if debug_info_file is not None:
+        meta["debug_info_file"] = str(debug_info_file)
     meta_file = _metadata_path(out_exe)
     meta_file.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 

@@ -1,4 +1,4 @@
-"""Builds `libjav_rt.a` and links native object files into standalone executables."""
+"""Builds `libjav_rt*.a` and links native executables, static libs, and shared libs."""
 
 from __future__ import annotations
 
@@ -14,12 +14,17 @@ _RT_SRC = _NATIVE_ROOT / "runtime" / "src" / "jav_rt.c"
 _RT_STDLIB_SRC = _NATIVE_ROOT / "runtime" / "src" / "jav_stdlib.c"
 _RT_ASYNC_SRC = _NATIVE_ROOT / "runtime" / "src" / "jav_async.c"
 _RT_NET_SRC = _NATIVE_ROOT / "runtime" / "src" / "jav_net.c"
-_RT_SOURCES = (_RT_SRC, _RT_STDLIB_SRC, _RT_ASYNC_SRC, _RT_NET_SRC)
+_RT_SYS_SRC = _NATIVE_ROOT / "runtime" / "src" / "jav_sys.c"
+_RT_SOURCES = (_RT_SRC, _RT_STDLIB_SRC, _RT_ASYNC_SRC, _RT_NET_SRC, _RT_SYS_SRC)
 _RT_BUILD_DIR = _NATIVE_ROOT / "runtime" / "build"
-_RT_LIB = _RT_BUILD_DIR / "libjav_rt.a"
 
 
-def ensure_native_runtime(*, debug: bool = False, sanitize_address: bool = False) -> Path:
+def ensure_native_runtime(
+    *,
+    debug: bool = False,
+    sanitize_address: bool = False,
+    pic: bool = False,
+) -> Path:
     """Compile C11 runtime sources into cached static archive `libjav_rt*.a`."""
     gcc_bin = shutil.which("gcc") or shutil.which("cc")
     ar_bin = shutil.which("ar")
@@ -30,12 +35,20 @@ def ensure_native_runtime(*, debug: bool = False, sanitize_address: bool = False
         )
 
     _RT_BUILD_DIR.mkdir(parents=True, exist_ok=True)
-    suffix = "_asan" if sanitize_address else ("_debug" if debug else "")
+    parts: list[str] = []
+    if sanitize_address:
+        parts.append("asan")
+    elif debug:
+        parts.append("debug")
+    if pic:
+        parts.append("pic")
+    suffix = ("_" + "_".join(parts)) if parts else ""
     rt_lib = _RT_BUILD_DIR / f"libjav_rt{suffix}.a"
 
     src_mtime = max(
         *(s.stat().st_mtime for s in _RT_SOURCES),
         (_RT_INCLUDE / "jav_rt.h").stat().st_mtime,
+        (_RT_INCLUDE / "jav_platform.h").stat().st_mtime,
     )
     if rt_lib.is_file() and rt_lib.stat().st_mtime >= src_mtime:
         return rt_lib
@@ -48,6 +61,7 @@ def ensure_native_runtime(*, debug: bool = False, sanitize_address: bool = False
         "-Wextra",
         "-O0" if (debug or sanitize_address) else "-O2",
         *(["-g"] if (debug or sanitize_address) else []),
+        *(["-fPIC"] if pic else []),
         *(["-fsanitize=address", "-fno-omit-frame-pointer"] if sanitize_address else []),
         f"-I{_RT_INCLUDE}",
     ]
@@ -101,6 +115,7 @@ def link_executable(
         "-lm",
         "-lssl",
         "-lcrypto",
+        "-ldl",
     ]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
@@ -109,3 +124,47 @@ def link_executable(
     if proc.returncode != 0:
         raise JavLinkError(f"Native linking failed:\n{proc.stderr.strip()}")
     return output_exe
+
+
+def build_static_library(obj_path: Path, output_lib: Path) -> Path:
+    """Archive a compiled native `.o` object file into a static `.a` library."""
+    ar_bin = shutil.which("ar")
+    if not ar_bin:
+        raise JavLinkError("Archiver 'ar' not found.", suggestion="Install binutils.")
+    if output_lib.exists():
+        output_lib.unlink()
+    proc = subprocess.run([ar_bin, "rcs", str(output_lib), str(obj_path)], capture_output=True, text=True, timeout=30)
+    if proc.returncode != 0:
+        raise JavLinkError(f"Static library creation failed:\n{proc.stderr.strip()}")
+    return output_lib
+
+
+def build_shared_library(
+    obj_path: Path,
+    output_so: Path,
+    *,
+    runtime_lib: Path,
+    debug: bool = False,
+) -> Path:
+    """Link a PIC native `.o` object file and `libjav_rt_pic.a` into a shared `.so` library."""
+    gcc_bin = shutil.which("gcc") or shutil.which("cc")
+    if not gcc_bin:
+        raise JavLinkError("System linker driver ('gcc' or 'cc') not found.")
+    cmd = [
+        gcc_bin,
+        "-shared",
+        "-fPIC",
+        *(["-g"] if debug else []),
+        "-o",
+        str(output_so),
+        str(obj_path),
+        str(runtime_lib),
+        "-lm",
+        "-lssl",
+        "-lcrypto",
+        "-ldl",
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    if proc.returncode != 0:
+        raise JavLinkError(f"Shared library linking failed:\n{proc.stderr.strip()}")
+    return output_so

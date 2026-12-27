@@ -140,6 +140,7 @@ class JavModule:
     name: str
     exports: dict[str, Any]
     path: str | None = None
+    env: Any = None
 
     def __repr__(self) -> str:
         return f"<module {self.name}>"

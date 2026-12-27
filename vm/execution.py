@@ -209,6 +209,8 @@ def exec_get_attr(target: Any, name: str) -> Any:
                 f"Module '{target.name}' has no member '{name}'.",
                 suggestion=f"Available in {target.name}: {', '.join(sorted(target.exports.keys()))}",
             )
+        if target.env is not None and name in target.env.values:
+            return target.env.values[name]
         return target.exports[name]
     if isinstance(target, dict):
         if name not in target:
@@ -227,9 +229,19 @@ def exec_set_attr(target: Any, name: str, value: Any) -> None:
     if isinstance(target, dict):
         target[name] = value
         return
+    if isinstance(target, JavModule):
+        if name not in target.exports:
+            raise JavRuntimeError(
+                f"Module '{target.name}' has no member '{name}'.",
+                suggestion=f"Available in {target.name}: {', '.join(sorted(target.exports.keys()))}",
+            )
+        target.exports[name] = value
+        if target.env is not None:
+            target.env.values[name] = value
+        return
     raise JavTypeError(
         f"Cannot set field '{name}' on {jav_type_name(target)}.",
-        suggestion="Dot assignment works on dictionaries, e.g.: set person.age to 20",
+        suggestion="Dot assignment works on dictionaries and modules, e.g.: set person.age to 20",
     )
 
 

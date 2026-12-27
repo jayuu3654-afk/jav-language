@@ -1,8 +1,6 @@
-# JAV Native ABI (`v1.0.0`, ABI v5, x86-64 & ARM64)
+# JAV Native ABI (`v1.1.0`, ABI v6, x86-64 & ARM64)
 
-`JAV_RT_ABI_VERSION` is **`5`** (queried via `jav_rt_abi_version()`). ABI v4 archives are incompatible with ABI v5 because `JavTask` gained `step_state`/`frame`/`wait_task`, and `JAV_TAG_CHANNEL (10)`, `JAV_TAG_MUTEX (11)`, and `JAV_TAG_SEM (12)` were added.
-
-## Value Tags (`jav_rt.h`)
+`JAV_RT_ABI_VERSION` is **`6`** (queried via `jav_rt_abi_version()` and `jav_lib_abi_version()` in compiled libraries). ABI v5 archives are incompatible with ABI v6 because `JAV_TAG_PTR (13)`, `JAV_TAG_FFI_LIB (14)`, and `JAV_TAG_FFI_FN (15)` were added and `-ldl` is required.
 
 | Constant | Value | IR Type | Representation |
 |---|---|---|---|
@@ -19,7 +17,10 @@
 | `JAV_TAG_CHANNEL` | `10` | `channel` | `JavChannel*` (ARC + GC) |
 | `JAV_TAG_MUTEX` | `11` | `mutex` | `JavMutex*` (ARC + GC) |
 | `JAV_TAG_SEM` | `12` | `semaphore` | `JavSemaphore*` (ARC + GC) |
+| `JAV_TAG_PTR` | `13` | `pointer` | `JavPtr*` (ARC + GC, ownership + bounds checks) |
+| `JAV_TAG_FFI_LIB` | `14` | `ffi_lib` | `JavFfiLib*` (ARC + GC, `dlopen`) |
+| `JAV_TAG_FFI_FN` | `15` | `ffi_fn` | `JavFfiFn*` (ARC + GC, validated sig) |
 
 ## Linking Dependencies (Linux x86-64)
 
-Standalone native executables link `-lm -lssl -lcrypto` (OpenSSL 3 for HTTPS/TLS) plus standard `libc.so.6` and `libm.so.6`. **Zero `libpython` dependency.**
+Links `-lm -lssl -lcrypto -ldl` plus `libc.so.6`. **Zero `libpython` dependency.**

@@ -773,7 +773,7 @@ class VirtualMachine:
                 for k, v in module_scope.values.items()
                 if k not in builtin_names and not k.startswith("\0")
             }
-            module = JavModule(name=file_path.stem or target, exports=exports, path=cache_key)
+            module = JavModule(name=file_path.stem or target, exports=exports, path=cache_key, env=module_scope)
             self._track(ObjectKind.MODULE, module, pinned=True)
             self._module_cache[cache_key] = module
 

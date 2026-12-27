@@ -4,20 +4,19 @@
 #include <stdint.h>
 
 /*
- * JAV Native Runtime ABI v5 (JAV v1.0.0)
+ * JAV Native Runtime ABI v6 (JAV v1.1.0)
  *
  * Stable C ABI called by machine code emitted from JAV's x86-64 and ARM64 backends.
  * Zero Python dependencies.
  *
- * Changes from ABI v4 -> v5:
- * - Adds JavTask `wait_task`, `step_state`, and `frame` for compiler-generated
- *   parameterized cooperative async/await state machines.
- * - Adds JAV_TAG_CHANNEL = 10, JAV_TAG_MUTEX = 11, JAV_TAG_SEM = 12 (GC-tracked
- *   cooperative single-threaded concurrency primitives; NOT OS-thread locks).
- * - Switches cooperative scheduler to fair FIFO round-robin stepping.
+ * Changes from ABI v5 -> v6:
+ * - Adds JAV_TAG_PTR = 13 (controlled opaque pointer with ownership & bounds checks).
+ * - Adds JAV_TAG_FFI_LIB = 14 (dlopen handle) & JAV_TAG_FFI_FN = 15 (validated C FFI fn).
+ * - Adds Platform Abstraction Layer (jav_platform.h) & OS/env/process/system modules.
+ * - Links `-ldl` for dynamic library loading.
  */
 
-#define JAV_RT_ABI_VERSION 5
+#define JAV_RT_ABI_VERSION 6
 
 #define JAV_TAG_NONE    0
 #define JAV_TAG_BOOL    1
@@ -32,6 +31,23 @@
 #define JAV_TAG_CHANNEL 10
 #define JAV_TAG_MUTEX   11
 #define JAV_TAG_SEM     12
+#define JAV_TAG_PTR     13
+#define JAV_TAG_FFI_LIB 14
+#define JAV_TAG_FFI_FN  15
+
+#define JAV_PTR_BORROWED 0
+#define JAV_PTR_OWNED    1
+#define JAV_PTR_EXTERNAL 2
+
+#define JAV_FFI_INVALID  -1
+#define JAV_FFI_VOID      0
+#define JAV_FFI_I64       1
+#define JAV_FFI_I32       2
+#define JAV_FFI_BOOL      3
+#define JAV_FFI_F64       4
+#define JAV_FFI_CSTR      5
+#define JAV_FFI_PTR       6
+#define JAV_FFI_MAX_ARGS  6
 
 #define JAV_IMMORTAL_REF INT64_MAX
 
@@ -164,6 +180,31 @@ typedef struct JavSemaphore {
     int64_t wait_cap;
 } JavSemaphore;
 
+typedef struct JavPtr {
+    JavGCHeader gc;
+    void *addr;
+    int64_t byte_size;
+    int64_t ownership;     /* JAV_PTR_BORROWED | OWNED | EXTERNAL */
+    int64_t freed;
+} JavPtr;
+
+typedef struct JavFfiLib {
+    JavGCHeader gc;
+    void *handle;
+    JavStr *path;
+    int64_t closed;
+} JavFfiLib;
+
+typedef struct JavFfiFn {
+    JavGCHeader gc;
+    JavFfiLib *lib;
+    void *fn_ptr;
+    JavStr *name;
+    int ret_type;
+    int64_t param_count;
+    int param_types[JAV_FFI_MAX_ARGS];
+} JavFfiFn;
+
 typedef struct JavGCStats {
     int64_t enabled;
     int64_t cycles;
@@ -187,6 +228,8 @@ int64_t    jav_rt_live_task(void);
 int64_t    jav_rt_live_channel(void);
 int64_t    jav_rt_live_mutex(void);
 int64_t    jav_rt_live_sem(void);
+int64_t    jav_rt_live_ptr(void);
+int64_t    jav_rt_live_ffi(void);
 int64_t    jav_rt_total_allocs(void);
 int64_t    jav_rt_total_frees(void);
 int64_t    jav_rt_peak_allocs(void);
@@ -407,6 +450,52 @@ JavDict *jav_rt_http_post(JavStr *url, JavStr *body, JavDict *headers, double ti
 JavDict *jav_rt_http_post_json(JavStr *url, int64_t bits, int64_t tag, JavDict *headers, double timeout_sec, const char *filename, int64_t line);
 JavTask *jav_rt_http_get_async(JavStr *url, JavDict *headers, double timeout_sec, const char *filename, int64_t line);
 JavTask *jav_rt_http_post_async(JavStr *url, JavStr *body, JavDict *headers, double timeout_sec, const char *filename, int64_t line);
+
+/* Controlled Native Pointers & C FFI (jav_sys.c) */
+JavPtr    *jav_rt_ptr_new(void *addr, int64_t byte_size, int64_t ownership);
+JavPtr    *jav_rt_ptr_retain(JavPtr *p);
+void       jav_rt_ptr_release(JavPtr *p);
+JavPtr    *jav_rt_ptr_null(void);
+JavPtr    *jav_rt_ptr_alloc(int64_t byte_size, const char *filename, int64_t line);
+int64_t    jav_rt_ptr_free(JavPtr *p, const char *filename, int64_t line);
+int64_t    jav_rt_ptr_is_null(JavPtr *p);
+int64_t    jav_rt_ptr_size(JavPtr *p);
+JavStr    *jav_rt_ptr_ownership(JavPtr *p);
+int64_t    jav_rt_ptr_read_i64(JavPtr *p, int64_t offset, const char *filename, int64_t line);
+int64_t    jav_rt_ptr_write_i64(JavPtr *p, int64_t offset, int64_t val, const char *filename, int64_t line);
+double     jav_rt_ptr_read_f64(JavPtr *p, int64_t offset, const char *filename, int64_t line);
+int64_t    jav_rt_ptr_write_f64(JavPtr *p, int64_t offset, double val, const char *filename, int64_t line);
+int64_t    jav_rt_ptr_write_text(JavPtr *p, JavStr *text, const char *filename, int64_t line);
+JavStr    *jav_rt_ptr_read_text(JavPtr *p, int64_t max_len, const char *filename, int64_t line);
+
+JavFfiLib *jav_rt_ffi_load(JavStr *path, const char *filename, int64_t line);
+JavFfiLib *jav_rt_ffi_lib_retain(JavFfiLib *lib);
+void       jav_rt_ffi_lib_release(JavFfiLib *lib);
+int64_t    jav_rt_ffi_close(JavFfiLib *lib);
+int64_t    jav_rt_ffi_has_symbol(JavFfiLib *lib, JavStr *sym_name);
+JavFfiFn  *jav_rt_ffi_function(JavFfiLib *lib, JavStr *sym_name, JavStr *ret_type_str, JavList *param_types_list, const char *filename, int64_t line);
+JavFfiFn  *jav_rt_ffi_fn_retain(JavFfiFn *fn);
+void       jav_rt_ffi_fn_release(JavFfiFn *fn);
+int64_t    jav_rt_ffi_call(JavFfiFn *fn, JavList *args, int64_t expected_tag, const char *filename, int64_t line);
+
+/* OS, Environment, Process, Platform & System Modules (jav_sys.c) */
+JavStr  *jav_rt_os_name(void);
+JavStr  *jav_rt_os_arch(void);
+JavStr  *jav_rt_os_abi(void);
+int64_t  jav_rt_os_is_linux(void);
+int64_t  jav_rt_os_pid(void);
+int64_t  jav_rt_os_cpu_count(void);
+int64_t  jav_rt_os_page_size(void);
+JavStr  *jav_rt_os_cwd(void);
+JavStr  *jav_rt_os_hostname(void);
+JavStr  *jav_rt_env_get(JavStr *name, JavStr *default_val);
+int64_t  jav_rt_env_has(JavStr *name);
+int64_t  jav_rt_env_set(JavStr *name, JavStr *value, const char *filename, int64_t line);
+JavList *jav_rt_env_keys(void);
+JavDict *jav_rt_os_stat(JavStr *path, const char *filename, int64_t line);
+JavDict *jav_rt_system_info(void);
+JavDict *jav_rt_proc_run(JavStr *program, JavList *args, double timeout_sec, const char *filename, int64_t line);
+void     jav_rt_proc_exit(int64_t code);
 
 /* Native expect assertions */
 void jav_rt_expect_eq(int64_t a_bits, int64_t a_tag, int64_t b_bits, int64_t b_tag, const char *filename, int64_t line);

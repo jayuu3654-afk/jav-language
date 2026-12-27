@@ -20,6 +20,9 @@ class IRType(str, Enum):
     CHANNEL = "channel" # Pointer to cooperative JavChannel object (ARC + GC-tracked)
     MUTEX = "mutex"     # Pointer to cooperative JavMutex object (ARC + GC-tracked)
     SEM = "semaphore"   # Pointer to cooperative JavSemaphore object (ARC + GC-tracked)
+    PTR = "pointer"     # Controlled opaque native pointer (JavPtr*, ARC + GC-tracked)
+    FFI_LIB = "ffi_lib" # Native shared library handle (JavFfiLib*, ARC + GC-tracked)
+    FFI_FN = "ffi_fn"   # Validated C FFI function handle (JavFfiFn*, ARC + GC-tracked)
     NONE = "none"       # Constant 0 representing JAV `nothing`
     VOID = "void"       # Statement / no-return function result
 
@@ -39,6 +42,9 @@ class IRType(str, Enum):
             IRType.CHANNEL,
             IRType.MUTEX,
             IRType.SEM,
+            IRType.PTR,
+            IRType.FFI_LIB,
+            IRType.FFI_FN,
         )
 
     def runtime_tag(self) -> int:
@@ -60,6 +66,9 @@ _TAG_MAP: dict[IRType, int] = {
     IRType.CHANNEL: 10,
     IRType.MUTEX: 11,
     IRType.SEM: 12,
+    IRType.PTR: 13,
+    IRType.FFI_LIB: 14,
+    IRType.FFI_FN: 15,
     IRType.VOID: 0,
 }
 
@@ -87,8 +96,14 @@ def map_annotation_to_ir(annotation: str | None) -> IRType | None:
         return IRType.CHANNEL
     if low == "mutex":
         return IRType.MUTEX
-    if low == "semaphore":
+    if low in ("semaphore", "sem"):
         return IRType.SEM
+    if low in ("ptr", "pointer"):
+        return IRType.PTR
+    if low == "ffi_lib":
+        return IRType.FFI_LIB
+    if low == "ffi_fn":
+        return IRType.FFI_FN
     if low in ("none", "nothing"):
         return IRType.NONE
     return None

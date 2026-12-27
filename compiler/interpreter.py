@@ -487,9 +487,19 @@ class Interpreter:
             if isinstance(container, dict):
                 container[target.name] = value
                 return
+            if isinstance(container, JavModule):
+                if target.name not in container.exports:
+                    raise JavRuntimeError(
+                        f"Module '{container.name}' has no member '{target.name}'.",
+                        suggestion=f"Available in {container.name}: {', '.join(sorted(container.exports.keys()))}",
+                    )
+                container.exports[target.name] = value
+                if container.env is not None:
+                    container.env.values[target.name] = value
+                return
             raise JavTypeError(
                 f"Cannot set field '{target.name}' on {jav_type_name(container)}.",
-                suggestion="Dot assignment works on dictionaries, e.g.: set person.age to 20",
+                suggestion="Dot assignment works on dictionaries and modules, e.g.: set person.age to 20",
             )
 
     # ------------------------------------------------------------------
@@ -626,7 +636,7 @@ class Interpreter:
         exports = {
             k: v for k, v in module_env.values.items() if k not in builtin_names
         }
-        return JavModule(name=file_path.stem or display_name, exports=exports, path=resolved)
+        return JavModule(name=file_path.stem or display_name, exports=exports, path=resolved, env=module_env)
 
     # ------------------------------------------------------------------
     # Expression evaluation
@@ -888,6 +898,8 @@ class Interpreter:
                     f"Module '{target.name}' has no member '{expr.name}'.",
                     suggestion=f"Available in {target.name}: {', '.join(sorted(target.exports.keys()))}",
                 )
+            if target.env is not None and expr.name in target.env.values:
+                return target.env.values[expr.name]
             return target.exports[expr.name]
 
         if isinstance(target, dict):

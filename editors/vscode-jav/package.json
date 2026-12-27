@@ -2,7 +2,7 @@
   "name": "jav-language",
   "displayName": "JAV Programming Language",
   "description": "Custom icon, file association, and syntax highlighting for JAV (.jav) and JAV Bytecode (.jbc) files.",
-  "version": "0.5.0",
+  "version": "1.0.0",
   "publisher": "jav-lang",
   "engines": {
     "vscode": "^1.75.0"

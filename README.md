@@ -6,17 +6,18 @@
 
 **JAV** is a simple, readable, beginner-friendly general-purpose programming language with its own lexer, parser, AST, bytecode compiler & VM (`JBC v2`), intermediate representation (JAV IR), and standalone **Linux x86-64 native compiler (`libjav_rt.a`, ABI v5)** — zero `eval()`/`exec()`/`pickle`, and zero Python runtime dependency in native executables.
 
-Current version: **`v1.0.0`** — includes:
-- Frozen **Interpreter / VM / Native** core language semantics (including **mutable nested closure parity** and `true != 1`)
-- **Parameterized native `async function`s** lowered to cooperative GC-tracked state machines (`await http.get(url)` works nonblockingly!)
-- **Native cooperative `concurrency` module** (`channel`, `mutex`, `semaphore` — single-threaded scheduler)
-- **Stabilized native HTTP/1.1 & HTTPS** (OpenSSL 3 `SSL_VERIFY_PEER` + SNI + hostname check, **chunked transfer decoding**, relative redirects, SSRF + DNS rebinding + CRLF injection defense)
-- **ARC + Bacon-Rajan trial-deletion cycle GC**, **ARC-safe `try`/`catch` (zero `setjmp`/`longjmp`)**, **GP + SSE2 register allocation**
-- **DWARF `.debug_line` + CFI unwind frames (`--debug`)**
-- **Experimental/partial ARM64 backend** (`--arch arm64 --emit-asm`, Stage A ops)
-- **Short English CLI**: `jav run`, `jav build`, `jav test`, `jav check`, `jav format`, `jav memory`, `jav packages`, `jav install`, `jav remove`, `jav help`, `jav version`
+Current version: **`v1.1.0`** — includes:
+- Frozen **Interpreter / VM / Native** core language semantics (**mutable nested closures** + **cross-module shared mutable globals** + `true != 1`)
+- **Native C FFI & Controlled Pointers (`import ffi`, ABI v6)** — `dlopen`/`dlsym`, validated signatures, bounds- & ownership-checked buffers (zero `libffi-dev` needed)
+- **OS, Process, Environment, Platform & System modules** (`import os|process|environment|platform|system`) with `fork`+`execvp` safe argv execution and timeouts
+- **Native Static & Shared Libraries** (`jav build lib.jav --target static-lib|shared-lib`)
+- **Parameterized native `async function`s** lowered to cooperative GC-tracked state machines + **native `concurrency` module** (`channel`, `mutex`, `semaphore`)
+- **Stabilized native HTTP/1.1 & HTTPS** (OpenSSL 3, **chunked transfer decoding**, relative redirects, SSRF + DNS rebinding + CRLF injection defense)
+- **ARC + Bacon-Rajan cycle GC**, **ARC-safe `try`/`catch`**, **GP + SSE2 register allocation**, **DWARF `.debug_line` + CFI frames + `.javdebug.json`**
+- **ARM64 Stage B codegen (experimental/code-gen-only on x86-64 host)**
+- **Global short CLI with auto-subfolder lookup**: `jav run check`, `jav build app`, `jav test`, `jav check app`, `jav format app`, `jav memory`, `jav packages`, `jav install`, `jav remove`, `jav help`, `jav version`
 
-See [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md), [CHANGELOG.md](CHANGELOG.md), [docs/compatibility-v1.md](docs/compatibility-v1.md), [docs/platform-support.md](docs/platform-support.md), [docs/security.md](docs/security.md), and [docs/index.md](docs/index.md).
+See [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md), [CHANGELOG.md](CHANGELOG.md), [docs/ffi-guide.md](docs/ffi-guide.md), [docs/os-integration.md](docs/os-integration.md), [docs/native-libraries.md](docs/native-libraries.md), [docs/thread-safety.md](docs/thread-safety.md), and [docs/index.md](docs/index.md).
 
 ## Quick Start
 

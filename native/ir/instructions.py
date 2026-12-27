@@ -119,6 +119,10 @@ class IROp(str, Enum):
     EXPECT_BOOL = "expect.bool"
     EXPECT_NONE = "expect.none"
 
+    # Cross-module shared mutable globals (.bss storage)
+    GLOBAL_GET = "global.get"           # dst = load global(extra = sym_name)
+    GLOBAL_SET = "global.set"           # store global(extra = sym_name, args=(val,))
+
     # Calls, output, errors
     CALL = "call"                 # dst = call fn_name(args...)
     SHOW_ITEM = "show.item"       # write value to stdout buffer without newline

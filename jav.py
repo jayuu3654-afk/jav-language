@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import pprint
 import re
 import sys
@@ -91,7 +92,53 @@ Options:
 _BLOCK_OPENERS = {"if", "repeat", "while", "for", "function", "try", "test"}
 
 
+def _resolve_jav_path(file_path: str, *, allow_jbc: bool = False) -> str:
+    """Resolve `.jav` / `.jbc` paths automatically, including a unique subfolder match.
+
+    Examples (from any project folder):
+      `jav run day78`      -> `day78.jav` (or `sub/day78.jav` if unique)
+      `jav run check.jav`  -> `test_programs/check.jav` if unique in cwd
+    """
+    p = Path(file_path)
+    if p.exists():
+        return file_path
+    if p.suffix == "":
+        jav_cand = Path(f"{file_path}.jav")
+        if jav_cand.exists():
+            return str(jav_cand)
+        if allow_jbc:
+            jbc_cand = Path(f"{file_path}.jbc")
+            if jbc_cand.exists():
+                return str(jbc_cand)
+
+    # Auto-search subfolders inside cwd only for bare filenames (no path separators)
+    if not p.is_absolute() and len(p.parts) == 1 and file_path not in (".", ".."):
+        target_names = [file_path] if p.suffix in (".jav", ".jbc") else [f"{file_path}.jav"]
+        if allow_jbc and p.suffix == "":
+            target_names.append(f"{file_path}.jbc")
+        skip_dirs = {".git", ".venv", "__pycache__", "node_modules", ".pytest_cache", "jav_packages"}
+        cwd = Path.cwd().resolve()
+        matches: list[Path] = []
+        for root, dirs, files in os.walk(cwd):
+            dirs[:] = sorted(d for d in dirs if d not in skip_dirs and not d.startswith("."))
+            for fname in files:
+                if fname in target_names:
+                    matches.append(Path(root) / fname)
+        if len(matches) == 1:
+            return str(matches[0].relative_to(cwd))
+        if len(matches) > 1:
+            rels = ", ".join(str(m.relative_to(cwd)) for m in matches[:6])
+            raise JavError(
+                f"Multiple files match '{file_path}': {rels}",
+                filename=file_path,
+                suggestion=f"Run with the folder path, e.g.: jav run {matches[0].relative_to(cwd)}",
+            )
+
+    return file_path
+
+
 def _read_source_file(file_path: str) -> tuple[Path, str]:
+    file_path = _resolve_jav_path(file_path)
     path = Path(file_path)
     if not path.exists():
         raise JavError(
@@ -152,6 +199,7 @@ def run_file(
 ) -> int:
     """Execute a `.jav` source file (interpreter or VM) or `.jbc` bytecode file."""
     try:
+        file_path = _resolve_jav_path(file_path, allow_jbc=True)
         path = Path(file_path)
         if not path.exists():
             raise JavError(
@@ -251,7 +299,7 @@ def cmd_compile(
             return 1
         src_path, _ = _read_source_file(rest[0])
 
-        if target == "native":
+        if target in ("native", "static-lib", "shared-lib"):
             tgt = None
             if arch_arg:
                 arch_low = arch_arg.lower()
@@ -266,6 +314,7 @@ def cmd_compile(
                         suggestion="Use '--arch x86_64' or '--arch arm64'.",
                     )
             out_path = Path(output_arg) if output_arg else None
+            t_kind = "executable" if target == "native" else target
             build = compile_to_native(
                 src_path,
                 output_path=out_path,
@@ -273,9 +322,10 @@ def cmd_compile(
                 debug=debug,
                 use_regalloc=use_regalloc,
                 emit_asm_only=emit_asm_only,
+                target_kind=t_kind,
                 target=tgt,
             )
-            kind_lbl = "assembly" if emit_asm_only else "native executable"
+            kind_lbl = "assembly" if emit_asm_only else ("native executable" if t_kind == "executable" else t_kind)
             print(
                 f"Compiled {kind_lbl}: {build.executable_path}\n"
                 f"  target:    {build.target_triple}\n"
@@ -323,12 +373,22 @@ def cmd_inspect_ir(args: list[str], *, opt_level: int = 1, debug: bool = False) 
 
 
 def cmd_inspect_native(args: list[str], *, debug: bool = False) -> int:
-    """Handle `jav inspect-native <executable>`."""
-    if not args:
+    """Handle `jav inspect-native <executable> [--debug-info]`."""
+    show_dbg = "--debug-info" in args
+    pos = [a for a in args if a != "--debug-info"]
+    if not pos:
         print("Error: Missing executable path for 'inspect-native'.", file=sys.stderr)
         return 1
     try:
-        print(inspect_native_executable(Path(args[0])))
+        exe_p = Path(pos[0])
+        print(inspect_native_executable(exe_p))
+        if show_dbg:
+            dbg_file = exe_p.resolve().parent / f"{exe_p.name}.javdebug.json"
+            if dbg_file.is_file():
+                print(f"\nDebug Info ({dbg_file.name}):")
+                print(dbg_file.read_text(encoding="utf-8").strip())
+            else:
+                print("\nDebug Info: not found (build with --debug to generate .javdebug.json).")
         return 0
     except JavError as err:
         _print_error(err, debug=debug)
@@ -611,7 +671,7 @@ def cmd_format(args: list[str]) -> int:
         )
         return 1
 
-    target = Path(positional[0])
+    target = Path(_resolve_jav_path(positional[0]))
     if not target.exists():
         print(f"Error: Path not found: {target}", file=sys.stderr)
         return 1
@@ -660,7 +720,7 @@ def cmd_analyze(args: list[str]) -> int:
         )
         return 1
 
-    target = Path(positional[0])
+    target = Path(_resolve_jav_path(positional[0]))
     if not target.exists():
         print(f"Error: Path not found: {target}", file=sys.stderr)
         return 1
@@ -763,7 +823,7 @@ def cmd_test(args: list[str], *, sandbox_dir: str | None = None, engine: str = "
     """Handle `jav test [<path>] [--engine interpreter|native] [--verbose]`."""
     verbose = "--verbose" in args or "-v" in args
     positional = [a for a in args if a not in ("--verbose", "-v")]
-    target = Path(positional[0]) if positional else None
+    target = Path(_resolve_jav_path(positional[0])) if positional else None
 
     if target is not None and not target.exists():
         print(f"Error: Test path not found: {target}", file=sys.stderr)
@@ -1075,12 +1135,20 @@ def main(argv: list[str] | None = None) -> int:
             _print_error(err, debug=debug)
             return 1
 
-    # Convenience: allow `python jav.py script.jav` or `python jav.py script.jbc`
-    if command.endswith(".jav") or command.endswith(".jbc"):
-        return run_file(command, debug=debug, sandbox_dir=sandbox_dir, engine=engine)
+    # Convenience: allow `jav script.jav`, `jav script.jbc`, or `jav day78` (finds `day78.jav`)
+    if command.endswith(".jav") or command.endswith(".jbc") or Path(f"{command}.jav").is_file():
+        return run_file(
+            command,
+            debug=debug,
+            sandbox_dir=sandbox_dir,
+            engine=engine,
+            optimize=optimize,
+            opt_level=opt_level,
+            use_regalloc=use_regalloc,
+        )
 
     print(
-        f"Error: Unknown command '{command}'.\n\nSuggestion: Run 'python jav.py help' to see available commands.",
+        f"Error: Unknown command '{command}'.\n\nSuggestion: Run 'jav help' to see available commands.",
         file=sys.stderr,
     )
     return 1
