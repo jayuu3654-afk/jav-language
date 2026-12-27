@@ -87,8 +87,11 @@ def compile_to_native(
     target_kind: str = "executable",
     target: TargetTriple | None = None,
     search_paths: list[Path] | None = None,
+    toolchain: str = "system",
 ) -> NativeBuildResult:
     """Compile a `.jav` source file (and local module deps) into an executable, static lib, shared lib, or `.s` asm."""
+    if toolchain not in ("system", "jav"):
+        raise JavNativeCompileError(f"Unknown toolchain mode '{toolchain}'. Expected 'system' or 'jav'.")
     t_start = time.perf_counter()
     resolved_src = source_path.resolve()
     if not resolved_src.is_file():
@@ -148,17 +151,34 @@ def compile_to_native(
         )
     else:
         asm_source = backend.emit_assembly(ir_mod, debug=debug, use_regalloc=use_regalloc)
+    used_jav_asm = False
+    external_tools: list[str] = []
     if emit_asm_only:
         out_exe.write_text(asm_source, encoding="utf-8")
     else:
         with tempfile.TemporaryDirectory(prefix="jav_obj_") as tmp:
             obj_path = Path(tmp) / "module.o"
-            backend.assemble(asm_source, obj_path, debug=debug)
+            if toolchain == "jav" and type(backend).__name__ == "X86_64SysVBackend":
+                from native.toolchain import assemble_x86_64, write_elf64_rel
+
+                elf_obj = assemble_x86_64(asm_source, filename=str(source_path))
+                obj_path.write_bytes(write_elf64_rel(elf_obj))
+                used_jav_asm = True
+            else:
+                backend.assemble(asm_source, obj_path, debug=debug)
+                external_tools.append("as")
             if target_kind == "static-lib":
-                build_static_library(obj_path, out_exe)
+                if toolchain == "jav":
+                    from native.toolchain import write_archive
+
+                    out_exe.write_bytes(write_archive([(f"{source_path.stem}.o", obj_path.read_bytes())]))
+                else:
+                    build_static_library(obj_path, out_exe)
+                    external_tools.append("ar")
             elif target_kind == "shared-lib":
                 runtime_lib = ensure_native_runtime(debug=debug, sanitize_address=sanitize_address, pic=True)
                 build_shared_library(obj_path, out_exe, runtime_lib=runtime_lib, debug=debug)
+                external_tools.extend(["gcc/cc (runtime)", "gcc/cc (shared link)"])
             else:
                 runtime_lib = ensure_native_runtime(
                     debug=debug,
@@ -173,6 +193,7 @@ def compile_to_native(
                     sanitize_address=sanitize_address,
                     sanitize_thread=sanitize_thread,
                 )
+                external_tools.extend(["gcc/cc (runtime)", "gcc/cc (dynamic link)"])
 
     elapsed_ms = (time.perf_counter() - t_start) * 1000.0
     size_bytes = out_exe.stat().st_size
@@ -197,8 +218,18 @@ def compile_to_native(
         "source_file": str(source_path),
         "executable": str(out_exe),
         "target_triple": tgt.triple,
+        "target_architecture": tgt.arch,
         "object_format": tgt.object_format,
         "backend": type(backend).__name__,
+        "toolchain_mode": toolchain,
+        "assembler": "jav-x86_64-assembler" if used_jav_asm else "gnu-as",
+        "object_writer": "jav-elf64-writer" if used_jav_asm else "gnu-as",
+        "archive_writer": "jav-ar-writer" if (toolchain == "jav" and target_kind == "static-lib") else "gnu-ar",
+        "linker": "system-cc-driver (dynamic libc/libjav_rt.a)" if target_kind in ("executable", "shared-lib") else "none",
+        "runtime_compiler": "gcc/cc (transitional)" if target_kind in ("executable", "shared-lib") else "none",
+        "link_mode": "dynamic-libc" if target_kind in ("executable", "shared-lib") else "archive",
+        "external_tools_used": external_tools,
+        "toolchain_independent": False,
         "optimization_level": f"O{opt_level}",
         "debug": debug,
         "build_mode": "debug" if debug else "release",

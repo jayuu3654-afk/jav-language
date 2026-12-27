@@ -497,7 +497,7 @@ def test_simple_english_cli_v08(tmp_path: Path) -> None:
             timeout=30,
         )
 
-    assert "1.9.0" in cli("version").stdout
+    assert "2.0.0" in cli("version").stdout
     assert "Usage: jav build" in cli("help", "build").stdout
     assert "Usage: jav test" in cli("help", "test").stdout
     assert "Usage:" in cli("help", "memory").stdout

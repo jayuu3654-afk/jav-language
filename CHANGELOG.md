@@ -2,6 +2,21 @@
 
 All notable changes to the JAV programming language are documented here.
 
+## [2.0.0] - 2026-12-27
+
+**Custom x86-64 Assembler, ELF64 Object Writer, Static Archive Writer & Independent Static ELF64 Linker (Linux ABI v9; Android ABI v5 unchanged).**
+
+### Added
+- **Custom x86-64 Assembler (`native/toolchain/x86_assembler.py`)**: Two-pass AT&T x86-64 assembler encoding the `X86_64SysVBackend` instruction subset (GP ALU, REX/ModRM/SIB, RIP-relative addressing, SSE2 scalar doubles, `setCC`/`jCC`, `call`/`jmp`/`ret`/`syscall`, local branch resolution, and relocation fixups).
+- **ELF64 Relocatable Object Writer & Reader (`native/toolchain/elf_writer.py`)**: Emits valid `ET_REL` `EM_X86_64` `.o` files (independently verified with GNU `readelf` and `objdump`).
+- **Static Archive Writer & Reader (`native/toolchain/archive.py`)**: Genuine `!<arch>\n` `.a` format with long filename table (`//`), independently verified with GNU `ar t`.
+- **Static ELF64 Linker (`native/toolchain/elf_linker.py`)**: Links `ET_REL` objects and `.a` archive members into runnable Linux `x86-64` `ET_EXEC` `PT_LOAD` executables with zero GNU `ld`/GCC calls; detects duplicate symbols, undefined symbols, missing entry points, and relocation overflows.
+- **Orchestration & CLI (`native/executable.py`, `jav.py`)**: Added `--toolchain jav|system` to `jav build`, plus `jav assemble`, `jav link`, and `jav toolchain info|check|doctor|verify`. Build metadata honestly records `assembler`, `object_writer`, `archive_writer`, `linker`, `runtime_compiler`, `external_tools_used`, and `toolchain_independent: false` (runtime C compilation and dynamic libc linking remain transitional).
+- **Tests & Docs**: `tests/test_v20_toolchain.py`, `docs/toolchain-v20.md`.
+
+### Changed
+- Bumped version to **`2.0.0`** (Linux ABI remains **`9`**, Android ABI remains **`5`**).
+
 ## [1.9.0] - 2026-12-27
 
 **Android Hardware Abstraction Layer, Permissions, Generation-Tagged Handles & Lifecycle Cleanup (Android ABI v5; Linux ABI remains v9).**

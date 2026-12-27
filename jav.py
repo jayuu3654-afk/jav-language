@@ -287,6 +287,8 @@ def cmd_compile(
     try:
         target_arg, rest = _extract_flag_value(args, "--target")
         arch_arg, rest = _extract_flag_value(rest, "--arch")
+        toolchain_arg, rest = _extract_flag_value(rest, "--toolchain")
+        toolchain_mode = (toolchain_arg or "system").lower()
         output_arg, rest = _extract_flag_value(rest, "--output")
         if output_arg is None:
             output_arg, rest = _extract_flag_value(rest, "-o")
@@ -324,6 +326,7 @@ def cmd_compile(
                 emit_asm_only=emit_asm_only,
                 target_kind=t_kind,
                 target=tgt,
+                toolchain=toolchain_mode,
             )
             kind_lbl = "assembly" if emit_asm_only else ("native executable" if t_kind == "executable" else t_kind)
             print(
@@ -1090,6 +1093,15 @@ def main(argv: list[str] | None = None) -> int:
     if command == "android":
         return cmd_android(rest)
 
+    if command == "toolchain":
+        return cmd_toolchain(rest)
+
+    if command == "assemble":
+        return cmd_assemble(rest)
+
+    if command == "link":
+        return cmd_link(rest)
+
     if command == "repl":
         return start_repl(debug=debug)
 
@@ -1560,6 +1572,102 @@ def cmd_android(args: list[str]) -> int:
         file=sys.stderr,
     )
     return 1
+
+
+def cmd_toolchain(args: list[str]) -> int:
+    """Handle `jav toolchain info | check | doctor | verify`."""
+    import shutil as _shutil
+
+    sub = args[0] if args else "info"
+    if sub not in ("info", "check", "doctor", "verify"):
+        print(f"Error: Unknown 'jav toolchain' subcommand '{sub}'. Expected: info, check, doctor, verify.", file=sys.stderr)
+        return 1
+    if sub == "verify":
+        from native.toolchain import assemble_x86_64, link_elf64_exec, write_archive, write_elf64_rel
+
+        asm_src = ".text\n.globl _start\n_start:\n    movq $0, %rdi\n    movq $60, %rax\n    syscall\n"
+        obj = assemble_x86_64(asm_src, filename="<verify>")
+        o_bytes = write_elf64_rel(obj)
+        a_bytes = write_archive([("verify.o", o_bytes)])
+        exe_bytes = link_elf64_exec([obj], entry_symbol="_start")
+        print("JAV v2.0.0 custom toolchain self-verification: OK")
+        print(f"  ELF64 object bytes:  {len(o_bytes)}")
+        print(f"  Static archive bytes:{len(a_bytes)}")
+        print(f"  ELF64 exec bytes:    {len(exe_bytes)}")
+        print("  GNU as/ld invoked:   NO")
+        return 0
+
+    gcc = _shutil.which("gcc") or _shutil.which("cc") or "<not found>"
+    gnu_as = _shutil.which("as") or "<not found>"
+    gnu_ld = _shutil.which("ld") or "<not found>"
+    print("JAV v2.0.0 Native Toolchain Status (Linux x86-64, ABI v9; Android ABI v5)")
+    print("  Custom x86-64 assembler:  READY (independent — zero GNU as)")
+    print("  Custom ELF64 writer:      READY (independent — ET_REL EM_X86_64)")
+    print("  Custom static archive:    READY (independent — !<arch>\\n reader/writer)")
+    print("  Custom ELF64 linker:      READY (static ET_EXEC PT_LOAD — zero GNU ld/gcc)")
+    print(f"  Runtime C compiler:       TRANSITIONAL ({gcc})")
+    print("  Dynamic libc/OS loader:   PROVIDED BY OS (/lib64/ld-linux-x86-64.so.2)")
+    print("  Python bootstrap host:    PRESENT (compiler host only)")
+    print("  Fully independent:        NO (partial independence: custom asm/obj/ar/static-link)")
+    if sub == "doctor":
+        print(f"  Host GNU as:              {gnu_as}")
+        print(f"  Host GNU ld:              {gnu_ld}")
+    return 0
+
+
+def cmd_assemble(args: list[str]) -> int:
+    """Handle `jav assemble <file.s|file.jav> [-o out.o]` using JAV's custom x86-64 assembler."""
+    out_str, clean = _extract_flag_value(args, "-o")
+    if not out_str:
+        out_str, clean = _extract_flag_value(clean, "--output")
+    if not clean:
+        print("Error: Missing input file for 'jav assemble'.", file=sys.stderr)
+        return 1
+    in_path = Path(clean[0])
+    if not in_path.is_file():
+        print(f"Error: File not found: {in_path}", file=sys.stderr)
+        return 1
+    try:
+        from native.toolchain import assemble_x86_64, write_elf64_rel
+
+        if in_path.suffix == ".jav":
+            from native.backend.x86_64_sysv import X86_64SysVBackend
+            from native.executable import compile_source_to_ir
+
+            ir_mod = compile_source_to_ir(in_path.read_text(encoding="utf-8"), filename=str(in_path))
+            asm_src = X86_64SysVBackend().emit_assembly(ir_mod, debug=False, use_regalloc=True)
+        else:
+            asm_src = in_path.read_text(encoding="utf-8")
+        obj = assemble_x86_64(asm_src, filename=str(in_path))
+        out_path = Path(out_str) if out_str else in_path.with_suffix(".o")
+        out_path.write_bytes(write_elf64_rel(obj))
+        print(f"Assembled (jav-x86_64-assembler): {out_path} ({out_path.stat().st_size} bytes)")
+        return 0
+    except Exception as err:
+        print(f"Error: {err}", file=sys.stderr)
+        return 1
+
+
+def cmd_link(args: list[str]) -> int:
+    """Handle `jav link <file.o|file.a...> [-o out] [--entry _start]` using JAV's custom ELF64 linker."""
+    out_str, clean = _extract_flag_value(args, "-o")
+    if not out_str:
+        out_str, clean = _extract_flag_value(clean, "--output")
+    entry_sym, clean = _extract_flag_value(clean, "--entry")
+    if not clean:
+        print("Error: Missing input object file(s) for 'jav link'.", file=sys.stderr)
+        return 1
+    in_paths = [Path(p) for p in clean]
+    out_path = Path(out_str) if out_str else Path("a.out")
+    try:
+        from native.toolchain import link_files
+
+        link_files(in_paths, out_path, entry_symbol=entry_sym or "_start")
+        print(f"Linked (jav-elf64-linker): {out_path} ({out_path.stat().st_size} bytes)")
+        return 0
+    except Exception as err:
+        print(f"Error: {err}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

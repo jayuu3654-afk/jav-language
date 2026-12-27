@@ -588,7 +588,7 @@ def test_cli_v13_help_and_version() -> None:
             timeout=15,
         )
 
-    assert "1.9.0" in cli("version").stdout
+    assert "2.0.0" in cli("version").stdout
     for topic in ("net", "websocket", "database", "ipc", "atomic"):
         r = cli("help", topic)
         assert r.returncode == 0, f"help {topic} failed: {r.stderr}"
