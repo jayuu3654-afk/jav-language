@@ -1,6 +1,6 @@
-# JAV v1.4.0 Documentation
+# JAV v1.5.0 Documentation
 
-Welcome to the official documentation for the **JAV Programming Language (`v1.4.0`, ABI v9)**.
+Welcome to the official documentation for the **JAV Programming Language (`v1.5.0`, Linux ABI v9, Android ABI v1)**.
 
 ## Core Reference
 
@@ -61,3 +61,21 @@ Welcome to the official documentation for the **JAV Programming Language (`v1.4.
 48. [GUI Theming](gui-theming.md) — light/dark/system themes & QSS styling
 49. [GUI Packaging](gui-packaging.md) — `jav gui package` Linux desktop app bundles
 50. [GUI Accessibility](gui-accessibility.md) — accessible metadata & honest Qt6 role limits
+51. [v1.5.0 Android Architecture](v15-android-architecture.md) — Android backend & JNI design
+52. [Android Toolchain](android-toolchain.md) — SDK/NDK/JDK/Gradle/ADB detection & doctor
+53. [Android Build Pipeline](android-build.md) — `aapt2` → `javac` → `d8` → `zipalign` → `apksigner`
+54. [Android Runtime](android-runtime.md) — `jav_android.h` / `jav_android_jni.c`
+55. [Android JNI](android-jni.md) — `JavaVM` attach & global refs
+56. [Android Lifecycle](android-lifecycle.md) — strict Activity states & guards
+57. [Android UI](android-ui.md) — native View architecture (zero WebView)
+58. [Android Widgets](android-widgets.md) — widget kinds `1..21`
+59. [Android Layouts](android-layouts.md) — responsive layout notes
+60. [Android Events](android-events.md) — callback routing
+61. [Android Permissions](android-permissions.md) — explicit `jav.toml` permission aliases
+62. [Android Storage](android-storage.md) — scoped storage notes
+63. [Android Camera](android-camera.md) — deferred Camera2/CameraX plan
+64. [Android Networking & DB Matrix](android-networking.md) — Bionic/OpenSSL/SQLite portability
+65. [Android Background Work](android-background-work.md) — deferred WorkManager/services
+66. [Android Packaging](android-packaging.md) — debug/release APK & honest AAB status
+67. [Android Debugging](android-debugging.md) — ADB devices, install, launch & logcat
+68. [Android Platform Support](android-platform-support.md) — ABIs, SDK levels & device info

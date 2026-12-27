@@ -2,11 +2,12 @@
   <img src="assets/jav-logo.svg" alt="JAV Programming Language Logo" width="128" height="128">
 </p>
 
-# JAV Programming Language — v1.4.0
+# JAV Programming Language — v1.5.0
 
-**JAV** is a simple, readable, beginner-friendly general-purpose programming language with its own lexer, parser, AST, bytecode compiler & VM (`JBC v2`), intermediate representation (JAV IR), and standalone **Linux x86-64 native compiler (`libjav_rt.a`, ABI v9)** — zero `eval()`/`exec()`/`pickle`, and zero Python runtime dependency in native executables.
+**JAV** is a simple, readable, beginner-friendly general-purpose programming language with its own lexer, parser, AST, bytecode compiler & VM (`JBC v2`), intermediate representation (JAV IR), standalone **Linux x86-64 native compiler (`libjav_rt.a`, ABI v9)**, **Qt 6.8.2 desktop GUI framework**, and **Android toolchain / APK pipeline** — zero `eval()`/`exec()`/`pickle`, and zero Python runtime dependency in native executables.
 
-Current version: **`v1.4.0`** — includes:
+Current version: **`v1.5.0`** — includes:
+- **Android Application Framework & APK Pipeline (`android/`, `jav_android.h`, `jav_android_jni.c`)** — toolchain detection (`jav android info|check|doctor`), project scaffolding (`jav init MyApp --platform android`), manifest/permission generator, real signed debug APK build (`aapt2` → `javac` → `d8` → NDK `arm64-v8a` `libjav_app.so` → `zipalign` → `apksigner` + `verify`), ADB helpers (`devices`/`install`/`run`/`logs`), host ASan/LSan-verified JNI lifecycle & widget registry. *(Honest note: live device execution, full `src/main.jav` ARM64-to-`.so` linking with Bionic OpenSSL/SQLite, camera/sensors, and AAB remain deferred.)*
 - **Native Desktop GUI Framework (`import gui`, Qt 6.8.2 backend via `libjav_gui_qt6.so`, ABI v9)** — windows, multi-window, 17 native widgets, 4 layouts, events & closures, UI-thread enforcement & `gui.dispatch()`, 2D `QPainter` canvas with PNG export, themes/QSS styling, dialogs, clipboard, notifications, accessibility, and `jav gui info|check|package`
 - **Native Networking, TLS & Linux `epoll` Async (`import net`, ABI v8)** — POSIX TCP/UDP, IPv4/IPv6 DNS, OpenSSL 3 TLS (`SSL_VERIFY_PEER`, SNI, hostname & custom CA verification), nonblocking `epoll` async tasks
 - **RFC 6455 WebSocket (`import websocket`)** — `ws://` & `wss://` client and server-side upgrade, text/binary/ping/pong/close, masking, malformed/oversize rejection
@@ -21,7 +22,7 @@ Current version: **`v1.4.0`** — includes:
 - **ARC + Bacon-Rajan cycle GC**, **ARC-safe `try`/`catch`**, **GP + SSE2 regalloc**, **DWARF `.debug_line` + CFI + `.javdebug.json`**
 - **ARM64 Stage B codegen (experimental/code-gen-only on x86-64 host)**
 
-See [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md), [CHANGELOG.md](CHANGELOG.md), [docs/v14-architecture.md](docs/v14-architecture.md), [docs/gui-api.md](docs/gui-api.md), [docs/gui-packaging.md](docs/gui-packaging.md), [docs/v13-architecture.md](docs/v13-architecture.md), [docs/native-networking.md](docs/native-networking.md), and [docs/thread-safety.md](docs/thread-safety.md).
+See [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md), [CHANGELOG.md](CHANGELOG.md), [docs/v15-android-architecture.md](docs/v15-android-architecture.md), [docs/android-toolchain.md](docs/android-toolchain.md), [docs/android-packaging.md](docs/android-packaging.md), [docs/v14-architecture.md](docs/v14-architecture.md), [docs/gui-api.md](docs/gui-api.md), and [docs/thread-safety.md](docs/thread-safety.md).
 
 ## Quick Start
 

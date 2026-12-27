@@ -2,6 +2,21 @@
 
 All notable changes to the JAV programming language are documented here.
 
+## [1.5.0] - 2026-12-27
+
+**Android Application Framework, Toolchain Detection, JNI Bridge & Direct APK Pipeline (Linux ABI remains v9).**
+
+### Added
+- **Android Toolchain Detection (`android/toolchain.py`)**: Detects `ANDROID_HOME`/`ANDROID_SDK_ROOT`, `ANDROID_NDK_HOME`, `JAVA_HOME`, JDK, Gradle, build-tools (`aapt2`, `d8`, `zipalign`, `apksigner`), platforms (`android.jar`), `adb`, `emulator`, and live connected devices — zero auto-downloads.
+- **Manifest Generator & Scaffolding (`android/manifest.py`, `android/project.py`)**: Explicit permission declarations only (zero auto-requested permissions), reverse-domain package ID validation, `jav init MyApp --platform android`, minimal `JavBootstrapActivity.java` (zero WebView, zero Python).
+- **Direct APK Builder & Inspector (`android/builder.py`)**: Real `aapt2` → `javac --release 11` → `d8` → NDK `arm64-v8a` `libjav_app.so` → `zipalign` → `apksigner sign/verify` pipeline + `inspect_apk()`. Release builds strictly refuse silent debug signing; records `aab_supported: false` and `play_store_ready: false`.
+- **ADB Helpers (`android/adb.py`)**: `devices`, `install`, `run`, `logs` (logcat).
+- **Android C/JNI Runtime (`native/runtime/include/jav_android.h`, `native/runtime/src/jav_android_jni.c`)**: `JAV_ANDROID_ABI_VERSION = 1` with mutex-protected lifecycle state machine (`NONE..DESTROYED`), duplicate-init guard, widget handle registry (`JAV_AND_W_TEXT..BOTTOM_NAV`), and `#ifdef __ANDROID__` JNI `JavaVM` / global-ref hooks. Verified on host under ASan/LSan.
+- **CLI, Examples, Docs & Tests**: Added `jav help android`, `jav android info|check|doctor|devices|logs|build|package|inspect|install|run|clean`, 12 reference examples in `examples/android/`, 18 docs (`docs/v15-android-architecture.md`, `docs/android-*.md`), and `tests/test_v15_android.py`.
+
+### Changed
+- Bumped version to **`1.5.0`** (kept Linux `JAV_RT_ABI_VERSION` at **`9`** for full backward compatibility).
+
 ## [1.4.0] - 2026-12-27
 
 **Native Desktop GUI Framework, Qt 6.8.2 Backend & Application Packaging (`ABI v9`).**

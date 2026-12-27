@@ -1,0 +1,293 @@
+"""Direct native Android APK builder (`aapt2` -> `javac` -> `d8` -> `zipalign` -> `apksigner`).
+
+- Zero Gradle network downloads required!
+- Compiles genuine Android `classes.dex`, resources, `AndroidManifest.xml`, and signs APK.
+- When Android NDK is installed, cross-compiles `arm64-v8a` `libjav_app.so` and bundles it.
+- When Android NDK is absent, honestly marks `native_so_bundled=False` in build output/metadata.
+- Release builds (`release=True`) strictly require user-supplied signing credentials;
+  never silently uses debug signing for release builds.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+
+from android.manifest import AndroidConfig, generate_manifest, load_android_config
+from android.toolchain import AndroidToolchainReport, detect_android_toolchain
+
+
+@dataclass(frozen=True)
+class AndroidBuildResult:
+    apk_path: Path
+    metadata_path: Path
+    package_id: str
+    app_name: str
+    version_name: str
+    build_mode: str
+    native_so_bundled: bool
+    abis: tuple[str, ...]
+    size_bytes: int
+    signature_verified: bool
+    warnings: tuple[str, ...]
+
+
+def _run(cmd: list[str], step: str, timeout: int = 120) -> subprocess.CompletedProcess[str]:
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    if proc.returncode != 0:
+        raise RuntimeError(f"Android build step '{step}' failed:\n{(proc.stderr or proc.stdout).strip()}")
+    return proc
+
+
+def _ensure_debug_keystore(ks_path: Path, keytool: str) -> None:
+    if ks_path.is_file():
+        return
+    ks_path.parent.mkdir(parents=True, exist_ok=True)
+    _run(
+        [
+            keytool,
+            "-genkeypair",
+            "-v",
+            "-keystore", str(ks_path),
+            "-storepass", "android",
+            "-alias", "androiddebugkey",
+            "-keypass", "android",
+            "-keyalg", "RSA",
+            "-keysize", "2048",
+            "-validity", "10000",
+            "-dname", "CN=JAV Debug,O=JAV Language,C=US",
+        ],
+        "keytool (debug keystore)",
+    )
+
+
+def build_android_apk(
+    project_dir: Path,
+    *,
+    release: bool = False,
+    output_apk: Path | None = None,
+    keystore_path: Path | None = None,
+    keystore_pass_env: str = "JAV_ANDROID_KEYSTORE_PASS",
+    key_alias: str | None = None,
+    toolchain: AndroidToolchainReport | None = None,
+) -> AndroidBuildResult:
+    """Build and sign a real installable Android `.apk` using host SDK tools."""
+    tc = toolchain or detect_android_toolchain()
+    if not tc.can_build_apk:
+        miss = ", ".join(tc.missing_items())
+        raise RuntimeError(f"Cannot build Android APK — missing required tools: {miss}")
+
+    if release:
+        ks_pass = os.environ.get(keystore_pass_env, "")
+        if not keystore_path or not keystore_path.is_file() or not key_alias or not ks_pass:
+            raise RuntimeError(
+                "Release signing requires --keystore, --key-alias, and env var "
+                f"{keystore_pass_env}. Never falling back to debug signing for release builds."
+            )
+
+    cfg: AndroidConfig = load_android_config(project_dir)
+    build_dir = project_dir / "build" / "android"
+    build_dir.mkdir(parents=True, exist_ok=True)
+    warnings: list[str] = []
+
+    manifest_path = build_dir / "AndroidManifest.xml"
+    manifest_path.write_text(generate_manifest(cfg), encoding="utf-8")
+
+    # 1. Compile resources with aapt2
+    res_dir = project_dir / "android" / "res"
+    res_zip = build_dir / "res.zip"
+    if res_dir.is_dir():
+        _run([tc.aapt2, "compile", "--dir", str(res_dir), "-o", str(res_zip)], "aapt2 compile")  # type: ignore[list-item]
+
+    # 2. Link resources + manifest -> unsigned APK skeleton
+    unsigned_apk = build_dir / "unsigned.apk"
+    if unsigned_apk.exists():
+        unsigned_apk.unlink()
+    link_cmd = [
+        tc.aapt2, "link",
+        "-I", tc.latest_android_jar,  # type: ignore[list-item]
+        "--manifest", str(manifest_path),
+        "-o", str(unsigned_apk),
+    ]
+    if res_zip.is_file():
+        link_cmd.append(str(res_zip))
+    _run(link_cmd, "aapt2 link")
+
+    # 3. Compile Java bootstrap sources with javac -> classes/
+    java_src_root = project_dir / "android" / "java"
+    java_files = sorted(str(p) for p in java_src_root.rglob("*.java"))
+    if not java_files:
+        raise RuntimeError(f"No Java bootstrap sources found under '{java_src_root}'.")
+    classes_dir = build_dir / "classes"
+    if classes_dir.exists():
+        shutil.rmtree(classes_dir)
+    classes_dir.mkdir(parents=True, exist_ok=True)
+    _run(
+        [
+            tc.javac,  # type: ignore[list-item]
+            "--release", "11",
+            "-cp", tc.latest_android_jar,  # type: ignore[list-item]
+            "-d", str(classes_dir),
+            *java_files,
+        ],
+        "javac bootstrap",
+    )
+
+    # 4. Dex classes with d8 -> classes.dex
+    dex_dir = build_dir / "dex"
+    if dex_dir.exists():
+        shutil.rmtree(dex_dir)
+    dex_dir.mkdir(parents=True, exist_ok=True)
+    class_files = sorted(str(p) for p in classes_dir.rglob("*.class"))
+    _run(
+        [tc.d8, "--lib", tc.latest_android_jar, "--output", str(dex_dir), *class_files],  # type: ignore[list-item]
+        "d8 dex",
+    )
+
+    # 5. Cross-compile real arm64-v8a native JNI library (`libjav_app.so`) when Android NDK is installed
+    native_so_bundled = False
+    bundled_abis: list[str] = []
+    if tc.can_compile_native_arm64:
+        jni_src = Path(__file__).resolve().parent.parent / "native" / "runtime" / "src" / "jav_android_jni.c"
+        jni_inc = Path(__file__).resolve().parent.parent / "native" / "runtime" / "include"
+        if jni_src.is_file() and tc.ndk_clang_arm64:
+            so_dir = build_dir / "jniLibs" / "arm64-v8a"
+            so_dir.mkdir(parents=True, exist_ok=True)
+            so_out = so_dir / "libjav_app.so"
+            opt_flag = "-O2" if release else "-O0"
+            _run(
+                [
+                    tc.ndk_clang_arm64,
+                    "-shared",
+                    "-fPIC",
+                    "-std=c11",
+                    opt_flag,
+                    "-Wall",
+                    "-Wextra",
+                    f"-I{jni_inc}",
+                    str(jni_src),
+                    "-o",
+                    str(so_out),
+                    "-llog",
+                ],
+                "NDK clang arm64-v8a libjav_app.so",
+            )
+            native_so_bundled = so_out.is_file()
+            if native_so_bundled:
+                bundled_abis.append("arm64-v8a")
+        else:
+            warnings.append("NDK detected, but jav_android_jni.c was not found.")
+    else:
+        warnings.append(
+            "Android NDK is not installed: APK contains the verified Java bootstrap & DEX shell "
+            "without native lib/arm64-v8a/libjav_app.so. Install NDK to compile native JAV code."
+        )
+
+    # 6. Inject classes.dex (and native lib/arm64-v8a/libjav_app.so if built) into APK ZIP
+    dex_file = dex_dir / "classes.dex"
+    if not dex_file.is_file():
+        raise RuntimeError("d8 did not produce classes.dex.")
+    with zipfile.ZipFile(unsigned_apk, "a", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.write(dex_file, arcname="classes.dex")
+        if native_so_bundled:
+            so_path = build_dir / "jniLibs" / "arm64-v8a" / "libjav_app.so"
+            zf.write(so_path, arcname="lib/arm64-v8a/libjav_app.so")
+
+    # 7. Align with zipalign
+    aligned_apk = build_dir / "aligned.apk"
+    if aligned_apk.exists():
+        aligned_apk.unlink()
+    _run([tc.zipalign, "-f", "4", str(unsigned_apk), str(aligned_apk)], "zipalign")  # type: ignore[list-item]
+
+    # 8. Sign with apksigner (debug keystore lives in ~/.android or build dir, never committed)
+    mode = "release" if release else "debug"
+    final_apk = output_apk or (build_dir / f"{project_dir.name}-{mode}.apk")
+    final_apk.parent.mkdir(parents=True, exist_ok=True)
+    if release:
+        ks = keystore_path
+        alias = key_alias or ""
+        ks_pass = os.environ[keystore_pass_env]
+    else:
+        ks = build_dir / "debug.keystore"
+        _ensure_debug_keystore(ks, tc.keytool)  # type: ignore[arg-type]
+        alias = "androiddebugkey"
+        ks_pass = "android"
+
+    _run(
+        [
+            tc.apksigner, "sign",  # type: ignore[list-item]
+            "--ks", str(ks),
+            "--ks-key-alias", alias,
+            "--ks-pass", f"pass:{ks_pass}",
+            "--key-pass", f"pass:{ks_pass}",
+            "--out", str(final_apk),
+            str(aligned_apk),
+        ],
+        "apksigner sign",
+    )
+
+    ver_proc = subprocess.run([tc.apksigner, "verify", str(final_apk)], capture_output=True, text=True, timeout=30)  # type: ignore[list-item]
+    sig_ok = ver_proc.returncode == 0
+    if not sig_ok:
+        raise RuntimeError(f"APK signature verification failed:\n{ver_proc.stderr}")
+
+    meta_path = final_apk.parent / f"{final_apk.name}.javandroid.json"
+    meta = {
+        "app_name": cfg.app_name,
+        "package_id": cfg.package_id,
+        "version_name": cfg.version_name,
+        "version_code": cfg.version_code,
+        "min_sdk": cfg.min_sdk,
+        "target_sdk": cfg.target_sdk,
+        "build_mode": mode,
+        "native_so_bundled": native_so_bundled,
+        "abis": bundled_abis,
+        "signature_verified": sig_ok,
+        "aab_supported": False,
+        "play_store_ready": False,
+        "warnings": warnings,
+    }
+    meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
+    return AndroidBuildResult(
+        apk_path=final_apk,
+        metadata_path=meta_path,
+        package_id=cfg.package_id,
+        app_name=cfg.app_name,
+        version_name=cfg.version_name,
+        build_mode=mode,
+        native_so_bundled=native_so_bundled,
+        abis=tuple(bundled_abis),
+        size_bytes=final_apk.stat().st_size,
+        signature_verified=sig_ok,
+        warnings=tuple(warnings),
+    )
+
+
+def inspect_apk(apk_path: Path, *, toolchain: AndroidToolchainReport | None = None) -> dict[str, object]:
+    """Inspect contents, native ABIs, and signature of a built `.apk`."""
+    if not apk_path.is_file():
+        raise FileNotFoundError(f"APK not found: {apk_path}")
+    tc = toolchain or detect_android_toolchain()
+    with zipfile.ZipFile(apk_path, "r") as zf:
+        names = zf.namelist()
+    abis = sorted({n.split("/")[1] for n in names if n.startswith("lib/") and n.endswith(".so") and len(n.split("/")) >= 3})
+    sig_ok = False
+    if tc.apksigner:
+        p = subprocess.run([tc.apksigner, "verify", str(apk_path)], capture_output=True, text=True, timeout=30)
+        sig_ok = p.returncode == 0
+    return {
+        "path": str(apk_path),
+        "size_bytes": apk_path.stat().st_size,
+        "has_manifest": "AndroidManifest.xml" in names,
+        "has_dex": "classes.dex" in names,
+        "native_abis": abis,
+        "signature_verified": sig_ok,
+        "entry_count": len(names),
+    }

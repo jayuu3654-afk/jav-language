@@ -535,6 +535,22 @@ _COMMAND_HELP: dict[str, str] = {
         "  jav build examples/gui/desktop_app.jav -o my_app\n"
         "  jav gui package examples/gui/desktop_app.jav --name MyApp"
     ),
+    "android": (
+        "Native Android Application Framework (JAV v1.5.0):\n"
+        "  jav init MyApp --platform android   Create Android project scaffold\n"
+        "  jav android info                    Show SDK, NDK, JDK, Gradle & ADB info\n"
+        "  jav android check                   Verify APK build readiness\n"
+        "  jav android doctor                  Full diagnostic report + missing items\n"
+        "  jav android build <dir> [--release] Build & sign Android APK\n"
+        "  jav android package <dir>           Alias for build\n"
+        "  jav android inspect <app.apk>       Inspect APK contents, ABIs & signature\n"
+        "  jav android devices                 List connected ADB devices\n"
+        "  jav android install <dir>           Install APK via ADB\n"
+        "  jav android run <dir>               Launch app via ADB\n"
+        "  jav android logs [--lines N]        Read device logcat\n"
+        "  jav android clean <dir>             Remove build/android/ artifacts\n"
+        "Note: Native arm64-v8a libjav_app.so requires Android NDK (never auto-downloaded)."
+    ),
 }
 
 
@@ -1071,6 +1087,9 @@ def main(argv: list[str] | None = None) -> int:
     if command == "gui":
         return cmd_gui(rest, debug=debug, opt_level=opt_level)
 
+    if command == "android":
+        return cmd_android(rest)
+
     if command == "repl":
         return start_repl(debug=debug)
 
@@ -1154,7 +1173,25 @@ def main(argv: list[str] | None = None) -> int:
             pm = PackageManager(Path.cwd(), registry_dir=registry_dir)
             if command == "init":
                 force = "--force" in rest
-                name_val, _ = _extract_flag_value([a for a in rest if a != "--force"], "--name")
+                clean_rest = [a for a in rest if a != "--force"]
+                plat_val, clean_rest = _extract_flag_value(clean_rest, "--platform")
+                name_val, clean_rest = _extract_flag_value(clean_rest, "--name")
+                pkg_val, clean_rest = _extract_flag_value(clean_rest, "--package")
+                if plat_val and plat_val.lower() == "android":
+                    from android import init_android_project
+
+                    target_dir = Path(clean_rest[0]) if clean_rest else Path(name_val or "MyAndroidApp")
+                    manifest_path = init_android_project(
+                        target_dir,
+                        app_name=name_val,
+                        package_id=pkg_val,
+                        force=force,
+                    )
+                    print(f"Initialized JAV Android project: {target_dir} ({manifest_path})")
+                    return 0
+                if plat_val and plat_val.lower() not in ("desktop", "linux", "cli"):
+                    print(f"Error: Unsupported platform '{plat_val}'. Supported: android, linux.", file=sys.stderr)
+                    return 1
                 manifest_path = pm.init_project(name=name_val, force=force)
                 print(f"Initialized JAV project: {manifest_path}")
                 return 0
@@ -1328,6 +1365,135 @@ def cmd_gui(args: list[str], *, debug: bool = False, opt_level: int = 1) -> int:
         return 0
 
     print(f"Error: Unknown 'jav gui' subcommand '{args[0]}'. Expected: info, check, or package.", file=sys.stderr)
+    return 1
+
+
+def cmd_android(args: list[str]) -> int:
+    """Handle `jav android info|check|doctor|devices|logs|build|package|inspect|install|run|clean`."""
+    from android import (
+        build_android_apk,
+        clean_android_project,
+        detect_android_toolchain,
+        format_doctor_report,
+        inspect_apk,
+        install_apk,
+        launch_app,
+        list_devices,
+        load_android_config,
+        read_logcat,
+    )
+
+    if not args or args[0] in ("info", "check", "doctor"):
+        sub = args[0] if args else "info"
+        rep = detect_android_toolchain()
+        print(format_doctor_report(rep))
+        if sub == "check" and not rep.can_build_apk:
+            return 1
+        return 0
+
+    sub = args[0]
+    rem = args[1:]
+
+    if sub == "devices":
+        try:
+            devs = list_devices()
+        except Exception as err:
+            print(f"Error: {err}", file=sys.stderr)
+            return 1
+        if not devs:
+            print("No Android devices connected.")
+            return 0
+        for d in devs:
+            extra = f"  ({d.model}, API {d.api}, {d.abi})" if d.model else ""
+            print(f"  {d.serial}  [{d.state}]{extra}")
+        return 0
+
+    if sub == "logs":
+        lines_str, rem2 = _extract_flag_value(rem, "--lines")
+        serial, _ = _extract_flag_value(rem2, "--device")
+        try:
+            print(read_logcat(lines=int(lines_str) if lines_str else 80, serial=serial))
+        except Exception as err:
+            print(f"Error: {err}", file=sys.stderr)
+            return 1
+        return 0
+
+    if sub == "inspect":
+        if not rem:
+            print("Error: Missing APK path for 'jav android inspect'.", file=sys.stderr)
+            return 1
+        try:
+            info = inspect_apk(Path(rem[0]))
+            for k, v in info.items():
+                print(f"  {k}: {v}")
+            return 0
+        except Exception as err:
+            print(f"Error: {err}", file=sys.stderr)
+            return 1
+
+    if sub == "clean":
+        proj_dir = Path(rem[0]) if rem else Path.cwd()
+        removed = clean_android_project(proj_dir)
+        print(f"Cleaned Android build output in {proj_dir}." if removed else f"Nothing to clean in {proj_dir}.")
+        return 0
+
+    if sub in ("build", "package"):
+        release = "--release" in rem
+        clean_r = [a for a in rem if a != "--release"]
+        out_str, clean_r = _extract_flag_value(clean_r, "--output")
+        ks_str, clean_r = _extract_flag_value(clean_r, "--keystore")
+        alias_str, clean_r = _extract_flag_value(clean_r, "--key-alias")
+        proj_dir = Path(clean_r[0]) if clean_r else Path.cwd()
+        try:
+            res = build_android_apk(
+                proj_dir,
+                release=release,
+                output_apk=Path(out_str) if out_str else None,
+                keystore_path=Path(ks_str) if ks_str else None,
+                key_alias=alias_str,
+            )
+            print(f"Built Android APK ({res.build_mode}): {res.apk_path}")
+            print(f"  package:           {res.package_id}")
+            print(f"  size:              {res.size_bytes} bytes")
+            print(f"  signature_valid:   {res.signature_verified}")
+            print(f"  native_so_bundled: {res.native_so_bundled}")
+            for w in res.warnings:
+                print(f"  warning:           {w}")
+            return 0
+        except Exception as err:
+            print(f"Error: {err}", file=sys.stderr)
+            return 1
+
+    if sub in ("install", "run"):
+        serial, rem2 = _extract_flag_value(rem, "--device")
+        proj_dir = Path(rem2[0]) if rem2 else Path.cwd()
+        try:
+            cfg = load_android_config(proj_dir)
+            apk = proj_dir / "build" / "android" / f"{proj_dir.name}-debug.apk"
+            if not apk.is_file():
+                res = build_android_apk(proj_dir)
+                apk = res.apk_path
+            ip = install_apk(apk, serial=serial)
+            if ip.returncode != 0:
+                print(f"Error installing APK:\n{ip.stderr or ip.stdout}", file=sys.stderr)
+                return 1
+            print(f"Installed {apk} ({cfg.package_id}).")
+            if sub == "run":
+                lp = launch_app(cfg.package_id, serial=serial)
+                if lp.returncode != 0:
+                    print(f"Error launching app:\n{lp.stderr or lp.stdout}", file=sys.stderr)
+                    return 1
+                print(f"Launched {cfg.package_id}/{cfg.package_id}.JavBootstrapActivity.")
+            return 0
+        except Exception as err:
+            print(f"Error: {err}", file=sys.stderr)
+            return 1
+
+    print(
+        f"Error: Unknown 'jav android' subcommand '{sub}'.\n"
+        "Expected: info, check, doctor, devices, logs, build, package, inspect, install, run, clean.",
+        file=sys.stderr,
+    )
     return 1
 
 
