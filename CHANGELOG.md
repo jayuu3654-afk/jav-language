@@ -2,6 +2,20 @@
 
 All notable changes to the JAV programming language are documented here.
 
+## [2.2.0] - 2026-12-27
+
+**Freestanding Managed Memory & Native Lists (`native-core`, Zero GCC/as/ld/libc, Linux ABI v9, Android ABI v5).**
+
+### Added
+- **Managed `mmap`/`munmap` Allocator (`native/runtime_core/jav_core_x86_64.s`)**: 16-byte header (`JAVMEM22` magic + mapped size), 256 MiB overflow check, double-free & invalid-handle detection, and `.bss` tracking globals (`jav_core_alloc_count`, `jav_core_free_count`, `jav_core_live_objects`, `jav_core_live_bytes`, `jav_core_peak_bytes`).
+- **Native `JavList` (ABI v9 Layout)**: `new`, `retain`, `release` (with `gc_state=2` dying guard), `append` (2x dynamic growth + self-cycle rejection), `get`/`set` (positive/negative indexing + bounds check + cycle guard), `pop` (empty-list guard), `len`, `clear`, and recursive `show`.
+- **Assembler Additions (`native/toolchain/x86_assembler.py`)**: Added `shlq $imm, %reg` and `movq $imm32, mem`.
+- **Runtime CLI (`jav.py`)**: Added `jav runtime info | check | doctor | memory | verify`.
+- **Tests & Docs**: `tests/test_v22_native_lists.py` (4-way Interpreter/VM/Compatibility/native-core parity, OOB, cycle rejection, 20-cycle zero-leak stress test, double-free guard, CLI), `docs/runtime-v22.md`.
+
+### Changed
+- Bumped version to **`2.2.0`** (Linux ABI remains **`9`**, Android ABI remains **`5`**).
+
 ## [2.1.0] - 2026-12-27
 
 **Freestanding Linux x86-64 Core Runtime — Zero GCC, Zero GNU `as`/`ld`, Zero `libc` (Linux ABI v9; Android ABI v5 unchanged).**

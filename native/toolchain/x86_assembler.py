@@ -331,6 +331,13 @@ def _encode_insn(
             return code, (sym, patch_off, rel_t, -4, False)
         return code, None
 
+    if m == "shlq":
+        if len(ops) == 2 and ops[0].startswith("$") and ops[1] in _GP64:
+            imm = _parse_int(ops[0][1:], filename, line) & 0x3F
+            dr = _GP64[ops[1]]
+            return _rex(w=1, b=dr >> 3) + bytes([0xC1, _modrm(3, 4, dr), imm]), None
+        raise AssemblerError(f"Unsupported 'shlq' operands: {ops}", filename=filename, line=line)
+
     if m == "movb":
         if len(ops) == 2 and ops[0] in _GP8 and "(" in ops[1]:
             base, disp, sym = _parse_mem(ops[1], filename, line)
@@ -355,6 +362,15 @@ def _encode_insn(
             if -2147483648 <= imm <= 2147483647:
                 return _rex(w=1, b=dr >> 3) + bytes([0xC7, _modrm(3, 0, dr)]) + struct.pack("<i", imm), None
             return _rex(w=1, b=dr >> 3) + bytes([0xB8 + (dr & 7)]) + struct.pack("<Q", imm & 0xFFFFFFFFFFFFFFFF), None
+        if s.startswith("$") and "(" in d:
+            imm = _parse_int(s[1:], filename, line)
+            if -2147483648 <= imm <= 2147483647:
+                base, disp, sym = _parse_mem(d, filename, line)
+                mrm, _, _ = _encode_mem(0, base, disp, sym)
+                code = _rex(w=1, b=(0 if base == -1 else base >> 3)) + b"\xc7" + mrm + struct.pack("<i", imm)
+                if sym is not None:
+                    return code, (sym, len(code) - 8, R_X86_64_PC32, -8, False)
+                return code, None
         if d in _GP64 and "(" in s:
             base, disp, sym = _parse_mem(s, filename, line)
             dr = _GP64[d]

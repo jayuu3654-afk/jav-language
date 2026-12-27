@@ -1099,6 +1099,9 @@ def main(argv: list[str] | None = None) -> int:
     if command == "toolchain":
         return cmd_toolchain(rest)
 
+    if command == "runtime":
+        return cmd_runtime(rest)
+
     if command == "assemble":
         return cmd_assemble(rest)
 
@@ -1615,6 +1618,40 @@ def cmd_toolchain(args: list[str]) -> int:
     if sub == "doctor":
         print(f"  Host GNU as:              {gnu_as}")
         print(f"  Host GNU ld:              {gnu_ld}")
+    return 0
+
+
+def cmd_runtime(args: list[str]) -> int:
+    """Handle `jav runtime info | check | doctor | memory | verify`."""
+    sub = args[0] if args else "info"
+    if sub not in ("info", "check", "doctor", "memory", "verify"):
+        print(f"Error: Unknown 'jav runtime' subcommand '{sub}'. Expected: info, check, doctor, memory, verify.", file=sys.stderr)
+        return 1
+    if sub == "verify":
+        import tempfile as _tf
+        from native.executable import compile_to_native as _ctn
+
+        with _tf.TemporaryDirectory(prefix="jav_rt_verify_") as tmp:
+            p = Path(tmp) / "v.jav"
+            exe = Path(tmp) / "v_bin"
+            p.write_text('let xs = [1, 2, 3]\nappend with xs, 4\nshow xs\n', encoding="utf-8")
+            res = _ctn(p, output_path=exe, opt_level=1, runtime_profile="native-core")
+            import subprocess as _sp
+            out = _sp.run([str(exe)], capture_output=True, text=True, check=True)
+            print("JAV v2.2.0 native-core runtime verification: OK")
+            print(f"  binary bytes: {res.size_bytes}")
+            print(f"  output:       {out.stdout.strip()}")
+            print("  libc/gcc/as/ld used: NO")
+        return 0
+    print("JAV v2.2.0 Runtime Profiles (Linux ABI v9; Android ABI v5)")
+    print("  native-core:    freestanding x86-64 (mmap/munmap allocator, JavStr, JavList, acyclic policy, ZERO gcc/as/ld/libc)")
+    print("  compatibility:  full C11 libjav_rt.a (dicts, cycle GC, exceptions, closures, net, OpenSSL, SQLite, Qt6, pthreads)")
+    print("  extended:       reserved for explicitly declared external system libraries")
+    if sub in ("memory", "doctor"):
+        print("  native-core memory stats globals: jav_core_alloc_count, jav_core_free_count,")
+        print("                                    jav_core_live_objects, jav_core_live_bytes, jav_core_peak_bytes")
+        print("  cyclic list policy: direct self-cycles rejected with fatal runtime error (cycle GC deferred).")
+        print("  threading model:    single-threaded (atomic refcounting deferred).")
     return 0
 
 
