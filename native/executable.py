@@ -88,10 +88,17 @@ def compile_to_native(
     target: TargetTriple | None = None,
     search_paths: list[Path] | None = None,
     toolchain: str = "system",
+    runtime_profile: str = "compatibility",
 ) -> NativeBuildResult:
     """Compile a `.jav` source file (and local module deps) into an executable, static lib, shared lib, or `.s` asm."""
     if toolchain not in ("system", "jav"):
         raise JavNativeCompileError(f"Unknown toolchain mode '{toolchain}'. Expected 'system' or 'jav'.")
+    if runtime_profile not in ("compatibility", "native-core", "extended"):
+        raise JavNativeCompileError(
+            f"Unknown runtime profile '{runtime_profile}'. Expected 'compatibility', 'native-core', or 'extended'."
+        )
+    if runtime_profile == "native-core":
+        toolchain = "jav"
     t_start = time.perf_counter()
     resolved_src = source_path.resolve()
     if not resolved_src.is_file():
@@ -152,9 +159,28 @@ def compile_to_native(
     else:
         asm_source = backend.emit_assembly(ir_mod, debug=debug, use_regalloc=use_regalloc)
     used_jav_asm = False
+    used_jav_linker = False
+    freestanding = False
     external_tools: list[str] = []
     if emit_asm_only:
         out_exe.write_text(asm_source, encoding="utf-8")
+    elif runtime_profile == "native-core" and target_kind == "executable":
+        if type(backend).__name__ != "X86_64SysVBackend":
+            raise JavNativeCompileError(
+                "The 'native-core' freestanding runtime profile currently targets Linux x86-64 only."
+            )
+        import os as _os
+        from native.runtime_core import build_core_archive
+        from native.toolchain import assemble_x86_64, link_elf64_exec
+
+        app_obj = assemble_x86_64(asm_source, filename=str(source_path))
+        core_ar, _ = build_core_archive()
+        exe_bytes = link_elf64_exec([app_obj], entry_symbol="_start", archives=[("libjav_core.a", core_ar)])
+        out_exe.write_bytes(exe_bytes)
+        _os.chmod(out_exe, 0o755)
+        used_jav_asm = True
+        used_jav_linker = True
+        freestanding = True
     else:
         with tempfile.TemporaryDirectory(prefix="jav_obj_") as tmp:
             obj_path = Path(tmp) / "module.o"
@@ -222,14 +248,23 @@ def compile_to_native(
         "object_format": tgt.object_format,
         "backend": type(backend).__name__,
         "toolchain_mode": toolchain,
+        "runtime_profile": runtime_profile,
+        "runtime_abi": JAV_NATIVE_ABI_VERSION,
+        "runtime_implementation": "jav-core-x86_64-asm" if freestanding else "libjav_rt.a (C11)",
         "assembler": "jav-x86_64-assembler" if used_jav_asm else "gnu-as",
         "object_writer": "jav-elf64-writer" if used_jav_asm else "gnu-as",
-        "archive_writer": "jav-ar-writer" if (toolchain == "jav" and target_kind == "static-lib") else "gnu-ar",
-        "linker": "system-cc-driver (dynamic libc/libjav_rt.a)" if target_kind in ("executable", "shared-lib") else "none",
-        "runtime_compiler": "gcc/cc (transitional)" if target_kind in ("executable", "shared-lib") else "none",
-        "link_mode": "dynamic-libc" if target_kind in ("executable", "shared-lib") else "archive",
+        "archive_writer": "jav-ar-writer" if (freestanding or (toolchain == "jav" and target_kind == "static-lib")) else "gnu-ar",
+        "linker": "jav-elf64-linker" if used_jav_linker else ("system-cc-driver (dynamic libc/libjav_rt.a)" if target_kind in ("executable", "shared-lib") else "none"),
+        "runtime_compiler": "jav-x86_64-assembler (none — freestanding)" if freestanding else ("gcc/cc (transitional)" if target_kind in ("executable", "shared-lib") else "none"),
+        "link_mode": "static-freestanding" if freestanding else ("dynamic-libc" if target_kind in ("executable", "shared-lib") else "archive"),
+        "external_dependencies": [] if freestanding else ["libc.so.6", "libm.so.6", "libpthread"],
+        "uses_libc": not freestanding,
+        "uses_gcc": not freestanding,
+        "uses_gnu_as": not used_jav_asm,
+        "uses_gnu_ld": not used_jav_linker,
+        "freestanding": freestanding,
         "external_tools_used": external_tools,
-        "toolchain_independent": False,
+        "toolchain_independent": freestanding,
         "optimization_level": f"O{opt_level}",
         "debug": debug,
         "build_mode": "debug" if debug else "release",

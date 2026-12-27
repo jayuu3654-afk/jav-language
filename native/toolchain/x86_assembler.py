@@ -331,6 +331,17 @@ def _encode_insn(
             return code, (sym, patch_off, rel_t, -4, False)
         return code, None
 
+    if m == "movb":
+        if len(ops) == 2 and ops[0] in _GP8 and "(" in ops[1]:
+            base, disp, sym = _parse_mem(ops[1], filename, line)
+            sr = _GP8[ops[0]]
+            mrm, _, _ = _encode_mem(sr, base, disp, sym)
+            code = _rex(r=sr >> 3, b=(0 if base == -1 else base >> 3)) + b"\x88" + mrm
+            if sym is not None:
+                return code, (sym, len(code) - 4, R_X86_64_PC32, -4, False)
+            return code, None
+        raise AssemblerError(f"Unsupported 'movb' operands: {ops}", filename=filename, line=line)
+
     if m == "movq":
         if len(ops) != 2:
             raise AssemblerError(f"Unsupported 'movq' operands: {ops}", filename=filename, line=line)

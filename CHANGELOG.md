@@ -2,6 +2,19 @@
 
 All notable changes to the JAV programming language are documented here.
 
+## [2.1.0] - 2026-12-27
+
+**Freestanding Linux x86-64 Core Runtime — Zero GCC, Zero GNU `as`/`ld`, Zero `libc` (Linux ABI v9; Android ABI v5 unchanged).**
+
+### Added
+- **Freestanding Core Runtime (`native/runtime_core/jav_core_x86_64.s`, `__init__.py`)**: Assembled, archived (`libjav_core.a`), and statically linked solely by JAV's own toolchain. Implements `_start` → `main` → Linux `exit(rc)`, `mmap`/`munmap` syscalls, `write(1, ...)` stdout output for `none`/`bool`/`i64`/`JavStr*` (ABI v9 layout), and `JavStr` ARC retain/release.
+- **Runtime Profiles (`native/executable.py`, `jav.py`)**: Added `--runtime-profile compatibility|native-core|extended` with honest build metadata (`runtime_profile`, `runtime_abi`, `runtime_implementation`, `uses_libc`, `uses_gcc`, `uses_gnu_as`, `uses_gnu_ld`, `freestanding`, `toolchain_independent`, `external_dependencies`).
+- **Assembler Addition (`native/toolchain/x86_assembler.py`)**: Added `movb %r8, mem` for integer-to-ASCII stack formatting.
+- **Tests & Docs**: `tests/test_v21_native_core.py` (verifies 8 KB freestanding binary runs directly on Linux with `ldd: not a dynamic executable` and exact metadata), `docs/runtime-v21.md`.
+
+### Changed
+- Bumped version to **`2.1.0`** (Linux ABI remains **`9`**, Android ABI remains **`5`**).
+
 ## [2.0.0] - 2026-12-27
 
 **Custom x86-64 Assembler, ELF64 Object Writer, Static Archive Writer & Independent Static ELF64 Linker (Linux ABI v9; Android ABI v5 unchanged).**

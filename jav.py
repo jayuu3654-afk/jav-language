@@ -289,6 +289,8 @@ def cmd_compile(
         arch_arg, rest = _extract_flag_value(rest, "--arch")
         toolchain_arg, rest = _extract_flag_value(rest, "--toolchain")
         toolchain_mode = (toolchain_arg or "system").lower()
+        rt_prof_arg, rest = _extract_flag_value(rest, "--runtime-profile")
+        rt_profile = (rt_prof_arg or "compatibility").lower()
         output_arg, rest = _extract_flag_value(rest, "--output")
         if output_arg is None:
             output_arg, rest = _extract_flag_value(rest, "-o")
@@ -327,6 +329,7 @@ def cmd_compile(
                 target_kind=t_kind,
                 target=tgt,
                 toolchain=toolchain_mode,
+                runtime_profile=rt_profile,
             )
             kind_lbl = "assembly" if emit_asm_only else ("native executable" if t_kind == "executable" else t_kind)
             print(

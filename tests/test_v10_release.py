@@ -504,7 +504,7 @@ def test_v10_short_cli_commands() -> None:
             cwd=str(ROOT),
         )
 
-    assert "2.0.0" in cli("version").stdout
+    assert "2.1.0" in cli("version").stdout
     assert "jav packages" in cli("help", "packages").stdout
     assert "jav install" in cli("help", "install").stdout
     assert "jav remove" in cli("help", "remove").stdout
