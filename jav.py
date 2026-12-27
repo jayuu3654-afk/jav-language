@@ -474,6 +474,15 @@ _COMMAND_HELP: dict[str, str] = {
         "Usage: jav remove <pkg> (alias: jav uninstall <pkg>)\n"
         "Remove an installed package from jav_packages/, jav.toml, and jav.lock.json."
     ),
+    "thread": (
+        "Native OS threading (`import thread`, POSIX pthreads, ABI v7):\n"
+        "  set h to thread.spawn(worker)\n"
+        "  thread.join(h)\n"
+        "  set m to thread.mutex()      # OS mutex (distinct from cooperative async mutex)\n"
+        "  set s to thread.semaphore(2) # OS counting semaphore\n"
+        "  set ch to thread.channel()   # Cross-thread Sendable-only FIFO channel\n"
+        "Note: Only Sendable values (primitives, text, thread sync handles) cross OS threads."
+    ),
 }
 
 

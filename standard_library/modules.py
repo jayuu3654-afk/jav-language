@@ -22,6 +22,7 @@ from standard_library.system_mods import (
     build_process_module,
     build_system_module,
 )
+from standard_library.thread_mod import build_thread_module
 from standard_library.builtins import (
     _builtin_abs_val,
     _builtin_ceil_num,
@@ -228,6 +229,7 @@ STDLIB_FACTORIES: dict[str, Any] = {
     "environment": build_environment_module,
     "platform": build_platform_module,
     "system": build_system_module,
+    "thread": build_thread_module,
 }
 
 

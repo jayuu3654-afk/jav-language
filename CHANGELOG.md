@@ -2,6 +2,21 @@
 
 All notable changes to the JAV programming language are documented here.
 
+## [1.2.0] - 2026-12-27
+
+**Native OS Multithreading, Thread-Safe Runtime & Multi-Core Parallel Execution (`ABI v7`).**
+
+### Added
+- **POSIX `pthread` Native Threading (`native/runtime/src/jav_thread.c`)**: Real OS threads via `thread.spawn(fn[, arg])`, `thread.join(handle)`, `thread.detach(handle)`, `thread.is_alive(handle)`, `thread.current_id()`, and `thread.sleep(ms)`. Rejects self-join, double-join, join-after-detach, and invalid handles; never falls back to the main thread if `pthread_create` fails.
+- **Native OS Synchronization & Sendable Channels**: Real `pthread_mutex_t` (`thread.mutex`, owner-checked unlock & recursive-lock detection), `pthread_cond_t` counting semaphore (`thread.semaphore`), and thread-safe FIFO channel (`thread.channel`) enforcing **Sendable-only** transfer (`none`, `bool`, `i64`, `f64`, `text`, thread sync handles — rejecting mutable `list`/`dict`/`closure`/`ptr`).
+- **Compiler & IR Integration**: Added `THREAD_SPAWN` IR instruction + verifier/optimizer/ownership rules, `thread` module in `native/stdlib/module_registry.py` and Python Interpreter/VM (`standard_library/thread_mod.py`), method syntax (`lock.acquire()`, `ch.send()`, etc.), and `jav help thread`.
+- **TSan Sanitizer Build Support**: Added `sanitize_thread=True` caching `libjav_rt_tsan.a` (`-fsanitize=thread -pthread`).
+- **Tests, Benchmarks & Docs**: Added `tests/test_v12_threads.py` (ASan + LSan + TSan), `benchmarks/benchmark_v12_threads.py`, `docs/threading-architecture.md`, `docs/native-threading.md`, `docs/async-vs-threads.md`, and updated `docs/thread-safety.md`, `docs/native-abi.md`, `README.md`, `CHANGELOG.md`.
+
+### Changed
+- **Thread-Safe Runtime (`ABI v7`, links `-pthread`)**: Atomic ARC refcounts (`__atomic_*`), atomic allocation counters + CAS peak tracking, `_Thread_local` exception state / `try_depth` / isolated async `poll()` scheduler / PRNG state, and `g_gc_lock` mutex-protected GC tracking list with active-worker collection deferral (`g_active_workers > 0`).
+- Bumped version to **`1.2.0`** and `JAV_RT_ABI_VERSION` to **`7`**.
+
 ## [1.1.0] - 2026-12-27
 
 **Native Systems, C FFI, OS Integration, Shared Libraries & Cross-Module Globals (`ABI v6`).**

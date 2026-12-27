@@ -781,11 +781,11 @@ int64_t jav_rt_json_write_file(JavStr *path, int64_t bits, int64_t tag, int64_t 
 
 /* ---------- Native Random Module (Xoshiro256** PRNG + OS CSPRNG) ---------- */
 
-static uint64_t g_rng_state[4] = {
+static _Thread_local uint64_t g_rng_state[4] = {
     0x9e3779b97f4a7c15ULL, 0xbf58476d1ce4e5b9ULL,
     0x94d049bb133111ebULL, 0x2545f4914f6cdd1dULL
 };
-static int g_rng_seeded = 0;
+static _Thread_local int g_rng_seeded = 0;
 
 static uint64_t splitmix64(uint64_t *x) {
     uint64_t z = (*x += 0x9e3779b97f4a7c15ULL);
@@ -806,7 +806,8 @@ static uint64_t rng_next_u64(void) {
     if (!g_rng_seeded) {
         struct timespec ts;
         clock_gettime(CLOCK_MONOTONIC, &ts);
-        jav_rt_random_seed((int64_t)ts.tv_nsec ^ ((int64_t)getpid() << 20));
+        uintptr_t tid_mix = (uintptr_t)&g_rng_state;
+        jav_rt_random_seed((int64_t)ts.tv_nsec ^ ((int64_t)getpid() << 20) ^ (int64_t)tid_mix);
     }
     uint64_t result = rotl64(g_rng_state[1] * 5, 7) * 9;
     uint64_t t = g_rng_state[1] << 17;

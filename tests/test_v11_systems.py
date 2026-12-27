@@ -273,7 +273,7 @@ def test_v11_build_static_and_shared_libraries(tmp_path: Path) -> None:
     assert b_sh.executable_path.is_file()
     meta_sh = json.loads(b_sh.metadata_path.read_text(encoding="utf-8"))
     assert meta_sh["target_kind"] == "shared-lib"
-    assert meta_sh["abi_version"] == 6
+    assert meta_sh["abi_version"] == 7
 
     # Call the compiled JAV shared library through JAV's own C FFI!
     caller_src = f"""
@@ -286,7 +286,7 @@ def test_v11_build_static_and_shared_libraries(tmp_path: Path) -> None:
     show ffi.close(lib)
     """
     proc = _run_native_asan(caller_src, tmp_path, "call_jav_so")
-    assert proc.stdout == "6 42 42\ntrue\n"
+    assert proc.stdout == "7 42 42\ntrue\n"
 
 
 # ---------------------------------------------------------------------------
@@ -380,7 +380,7 @@ def test_v11_debug_info_sidecar_and_cli(tmp_path: Path) -> None:
     dbg_file = tmp_path / "dbg_v11_bin.javdebug.json"
     assert dbg_file.is_file()
     info = json.loads(dbg_file.read_text(encoding="utf-8"))
-    assert info["abi_version"] == 6
+    assert info["abi_version"] == 7
     fn_names = [f["function"] for f in info["functions"]]
     assert "double_it" in fn_names
 

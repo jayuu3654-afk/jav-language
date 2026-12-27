@@ -85,6 +85,7 @@ def test_native_cycle_gc_c_harness_asan(tmp_path: Path) -> None:
     rt_std = ROOT / "native" / "runtime" / "src" / "jav_stdlib.c"
     rt_async = ROOT / "native" / "runtime" / "src" / "jav_async.c"
     rt_sys = ROOT / "native" / "runtime" / "src" / "jav_sys.c"
+    rt_thr = ROOT / "native" / "runtime" / "src" / "jav_thread.c"
     harness = tmp_path / "gc_harness.c"
     harness.write_text(
         r"""
@@ -96,7 +97,7 @@ def test_native_cycle_gc_c_harness_asan(tmp_path: Path) -> None:
 
 int main(void) {
     jav_rt_init();
-    assert(jav_rt_abi_version() == 6);
+    assert(jav_rt_abi_version() == 7);
     assert(offsetof(JavClosure, fn_ptr) == 48);
 
     /* 1. Self-referential list cycle: unreachable after release -> GC collects it */
@@ -181,7 +182,7 @@ int main(void) {
     comp = subprocess.run(
         [
             "gcc", "-std=c11", "-O0", "-g", "-fsanitize=address", "-fno-omit-frame-pointer",
-            f"-I{rt_inc}", "-o", str(exe), str(harness), str(rt_src), str(rt_std), str(rt_async), str(rt_sys), "-lm", "-ldl",
+            f"-I{rt_inc}", "-o", str(exe), str(harness), str(rt_src), str(rt_std), str(rt_async), str(rt_sys), str(rt_thr), "-pthread", "-lm", "-ldl",
         ],
         capture_output=True,
         text=True,
@@ -493,7 +494,7 @@ def test_simple_english_cli_v08(tmp_path: Path) -> None:
             timeout=30,
         )
 
-    assert "1.1.0" in cli("version").stdout
+    assert "1.2.0" in cli("version").stdout
     assert "Usage: jav build" in cli("help", "build").stdout
     assert "Usage: jav test" in cli("help", "test").stdout
     assert "Usage:" in cli("help", "memory").stdout
@@ -504,13 +505,13 @@ def test_simple_english_cli_v08(tmp_path: Path) -> None:
     src.write_text('show "built with jav build"\n', encoding="utf-8")
     b = cli("build", str(src), "-o", str(exe), "-O2")
     assert b.returncode == 0, b.stderr
-    assert "abi:       v6" in b.stdout
+    assert "abi:       v7" in b.stdout
     run_p = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10)
     assert run_p.stdout == "built with jav build\n"
 
     mem = cli("memory", "--native", "--stats", "--leaks", "--gc", "--gc-stats", "--objects")
     assert mem.returncode == 0, mem.stderr
-    assert "ABI v6" in mem.stdout
+    assert "ABI v7" in mem.stdout
     assert "JAV Native Cycle GC Stats:" in mem.stdout
     assert "Collected objects: 1" in mem.stdout
     assert "Live objects:      0 " in mem.stdout

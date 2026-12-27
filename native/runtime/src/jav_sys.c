@@ -82,16 +82,15 @@ JavPtr *jav_rt_ptr_new(void *addr, int64_t byte_size, int64_t ownership) {
 
 JavPtr *jav_rt_ptr_retain(JavPtr *p) {
     if (!p || p->gc.gc_state == GC_STATE_DYING) return p;
-    if (p->gc.refcount <= 0) jav_rt_panic("Use-after-free detected on pointer retain.", "<native>", 0);
-    p->gc.refcount++;
+    if (jav_rc_load(&p->gc.refcount) <= 0) jav_rt_panic("Use-after-free detected on pointer retain.", "<native>", 0);
+    jav_rc_inc(&p->gc.refcount);
     return p;
 }
 
 void jav_rt_ptr_release(JavPtr *p) {
     if (!p || p->gc.gc_state == GC_STATE_DYING) return;
-    if (p->gc.refcount <= 0) jav_rt_panic("Double-free detected on pointer release.", "<native>", 0);
-    p->gc.refcount--;
-    if (p->gc.refcount == 0) {
+    if (jav_rc_load(&p->gc.refcount) <= 0) jav_rt_panic("Double-free detected on pointer release.", "<native>", 0);
+    if (jav_rc_dec(&p->gc.refcount) == 0) {
         p->gc.gc_state = GC_STATE_DYING;
         jav_rt_gc_untrack_obj(&p->gc);
         if (p->ownership == JAV_PTR_OWNED && !p->freed && p->addr) {
@@ -258,16 +257,15 @@ JavFfiLib *jav_rt_ffi_load(JavStr *path, const char *filename, int64_t line) {
 
 JavFfiLib *jav_rt_ffi_lib_retain(JavFfiLib *lib) {
     if (!lib || lib->gc.gc_state == GC_STATE_DYING) return lib;
-    if (lib->gc.refcount <= 0) jav_rt_panic("Use-after-free detected on FFI library retain.", "<native>", 0);
-    lib->gc.refcount++;
+    if (jav_rc_load(&lib->gc.refcount) <= 0) jav_rt_panic("Use-after-free detected on FFI library retain.", "<native>", 0);
+    jav_rc_inc(&lib->gc.refcount);
     return lib;
 }
 
 void jav_rt_ffi_lib_release(JavFfiLib *lib) {
     if (!lib || lib->gc.gc_state == GC_STATE_DYING) return;
-    if (lib->gc.refcount <= 0) jav_rt_panic("Double-free detected on FFI library release.", "<native>", 0);
-    lib->gc.refcount--;
-    if (lib->gc.refcount == 0) {
+    if (jav_rc_load(&lib->gc.refcount) <= 0) jav_rt_panic("Double-free detected on FFI library release.", "<native>", 0);
+    if (jav_rc_dec(&lib->gc.refcount) == 0) {
         lib->gc.gc_state = GC_STATE_DYING;
         jav_rt_gc_untrack_obj(&lib->gc);
         if (lib->handle && !lib->closed) {
@@ -361,16 +359,15 @@ JavFfiFn *jav_rt_ffi_function(
 
 JavFfiFn *jav_rt_ffi_fn_retain(JavFfiFn *fn) {
     if (!fn || fn->gc.gc_state == GC_STATE_DYING) return fn;
-    if (fn->gc.refcount <= 0) jav_rt_panic("Use-after-free detected on FFI function retain.", "<native>", 0);
-    fn->gc.refcount++;
+    if (jav_rc_load(&fn->gc.refcount) <= 0) jav_rt_panic("Use-after-free detected on FFI function retain.", "<native>", 0);
+    jav_rc_inc(&fn->gc.refcount);
     return fn;
 }
 
 void jav_rt_ffi_fn_release(JavFfiFn *fn) {
     if (!fn || fn->gc.gc_state == GC_STATE_DYING) return;
-    if (fn->gc.refcount <= 0) jav_rt_panic("Double-free detected on FFI function release.", "<native>", 0);
-    fn->gc.refcount--;
-    if (fn->gc.refcount == 0) {
+    if (jav_rc_load(&fn->gc.refcount) <= 0) jav_rt_panic("Double-free detected on FFI function release.", "<native>", 0);
+    if (jav_rc_dec(&fn->gc.refcount) == 0) {
         fn->gc.gc_state = GC_STATE_DYING;
         jav_rt_gc_untrack_obj(&fn->gc);
         if (fn->lib) jav_rt_ffi_lib_release(fn->lib);

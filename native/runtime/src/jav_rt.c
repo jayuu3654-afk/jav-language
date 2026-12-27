@@ -4,12 +4,13 @@
 #include <ctype.h>
 #include <errno.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
-/* ---------- Runtime Allocation Tracking ---------- */
+/* ---------- Thread-Safe Runtime Allocation Tracking (Atomics) ---------- */
 
 static int64_t g_live_allocs = 0;
 static int64_t g_live_str = 0;
@@ -23,16 +24,20 @@ static int64_t g_live_mutex = 0;
 static int64_t g_live_sem = 0;
 static int64_t g_live_ptr = 0;
 static int64_t g_live_ffi = 0;
+static int64_t g_live_thread = 0;
+static int64_t g_live_sync = 0;
 static int64_t g_total_allocs = 0;
 static int64_t g_total_frees = 0;
 static int64_t g_peak_allocs = 0;
+static int64_t g_active_workers = 0;
 
-/* ---------- Trial-Deletion Cycle GC State ---------- */
+/* ---------- Trial-Deletion Cycle GC State (Mutex-Protected + Worker Deferral) ---------- */
 
 #define GC_STATE_NORMAL 0
 #define GC_STATE_LIVE   1
 #define GC_STATE_DYING  2
 
+static pthread_mutex_t g_gc_lock = PTHREAD_MUTEX_INITIALIZER;
 static JavGCHeader *g_gc_head = NULL;
 static JavGCHeader *g_gc_tail = NULL;
 static int64_t g_gc_candidates = 0;
@@ -43,65 +48,75 @@ static int64_t g_gc_collected = 0;
 static double  g_gc_last_ms = 0.0;
 static double  g_gc_total_ms = 0.0;
 
-/* ---------- Exception State (zero setjmp/longjmp) ---------- */
+/* ---------- Per-Thread Exception State (TLS — zero setjmp/longjmp) ---------- */
 
-static int64_t g_try_depth = 0;
-static int64_t g_has_exc = 0;
-static JavStr *g_exc_type = NULL;
-static JavStr *g_exc_msg = NULL;
-static char    g_exc_file[512];
-static int64_t g_exc_line = 0;
+static _Thread_local int64_t g_try_depth = 0;
+static _Thread_local int64_t g_has_exc = 0;
+static _Thread_local JavStr *g_exc_type = NULL;
+static _Thread_local JavStr *g_exc_msg = NULL;
+static _Thread_local char    g_exc_file[512];
+static _Thread_local int64_t g_exc_line = 0;
 
 static void record_alloc(int64_t tag) {
-    g_live_allocs++;
-    g_total_allocs++;
-    if (tag == JAV_TAG_STR) g_live_str++;
-    else if (tag == JAV_TAG_LIST) g_live_list++;
-    else if (tag == JAV_TAG_DICT) g_live_dict++;
-    else if (tag == JAV_TAG_CLOSURE) g_live_closure++;
-    else if (tag == JAV_TAG_CELL) g_live_cell++;
-    else if (tag == JAV_TAG_TASK) g_live_task++;
-    else if (tag == JAV_TAG_CHANNEL) g_live_channel++;
-    else if (tag == JAV_TAG_MUTEX) g_live_mutex++;
-    else if (tag == JAV_TAG_SEM) g_live_sem++;
-    else if (tag == JAV_TAG_PTR) g_live_ptr++;
-    else if (tag == JAV_TAG_FFI_LIB || tag == JAV_TAG_FFI_FN) g_live_ffi++;
-    if (g_live_allocs > g_peak_allocs) g_peak_allocs = g_live_allocs;
+    int64_t live = __atomic_add_fetch(&g_live_allocs, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&g_total_allocs, 1, __ATOMIC_RELAXED);
+    if (tag == JAV_TAG_STR) __atomic_add_fetch(&g_live_str, 1, __ATOMIC_RELAXED);
+    else if (tag == JAV_TAG_LIST) __atomic_add_fetch(&g_live_list, 1, __ATOMIC_RELAXED);
+    else if (tag == JAV_TAG_DICT) __atomic_add_fetch(&g_live_dict, 1, __ATOMIC_RELAXED);
+    else if (tag == JAV_TAG_CLOSURE) __atomic_add_fetch(&g_live_closure, 1, __ATOMIC_RELAXED);
+    else if (tag == JAV_TAG_CELL) __atomic_add_fetch(&g_live_cell, 1, __ATOMIC_RELAXED);
+    else if (tag == JAV_TAG_TASK) __atomic_add_fetch(&g_live_task, 1, __ATOMIC_RELAXED);
+    else if (tag == JAV_TAG_CHANNEL) __atomic_add_fetch(&g_live_channel, 1, __ATOMIC_RELAXED);
+    else if (tag == JAV_TAG_MUTEX) __atomic_add_fetch(&g_live_mutex, 1, __ATOMIC_RELAXED);
+    else if (tag == JAV_TAG_SEM) __atomic_add_fetch(&g_live_sem, 1, __ATOMIC_RELAXED);
+    else if (tag == JAV_TAG_PTR) __atomic_add_fetch(&g_live_ptr, 1, __ATOMIC_RELAXED);
+    else if (tag == JAV_TAG_FFI_LIB || tag == JAV_TAG_FFI_FN) __atomic_add_fetch(&g_live_ffi, 1, __ATOMIC_RELAXED);
+    else if (tag == JAV_TAG_THREAD) __atomic_add_fetch(&g_live_thread, 1, __ATOMIC_RELAXED);
+    else if (tag == JAV_TAG_TMUTEX || tag == JAV_TAG_TSEM || tag == JAV_TAG_TCHAN) __atomic_add_fetch(&g_live_sync, 1, __ATOMIC_RELAXED);
+    int64_t peak = __atomic_load_n(&g_peak_allocs, __ATOMIC_RELAXED);
+    while (live > peak && !__atomic_compare_exchange_n(&g_peak_allocs, &peak, live, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
 }
 
 static void record_free(int64_t tag) {
-    g_live_allocs--;
-    g_total_frees++;
-    if (tag == JAV_TAG_STR) g_live_str--;
-    else if (tag == JAV_TAG_LIST) g_live_list--;
-    else if (tag == JAV_TAG_DICT) g_live_dict--;
-    else if (tag == JAV_TAG_CLOSURE) g_live_closure--;
-    else if (tag == JAV_TAG_CELL) g_live_cell--;
-    else if (tag == JAV_TAG_TASK) g_live_task--;
-    else if (tag == JAV_TAG_CHANNEL) g_live_channel--;
-    else if (tag == JAV_TAG_MUTEX) g_live_mutex--;
-    else if (tag == JAV_TAG_SEM) g_live_sem--;
-    else if (tag == JAV_TAG_PTR) g_live_ptr--;
-    else if (tag == JAV_TAG_FFI_LIB || tag == JAV_TAG_FFI_FN) g_live_ffi--;
+    __atomic_sub_fetch(&g_live_allocs, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&g_total_frees, 1, __ATOMIC_RELAXED);
+    if (tag == JAV_TAG_STR) __atomic_sub_fetch(&g_live_str, 1, __ATOMIC_RELAXED);
+    else if (tag == JAV_TAG_LIST) __atomic_sub_fetch(&g_live_list, 1, __ATOMIC_RELAXED);
+    else if (tag == JAV_TAG_DICT) __atomic_sub_fetch(&g_live_dict, 1, __ATOMIC_RELAXED);
+    else if (tag == JAV_TAG_CLOSURE) __atomic_sub_fetch(&g_live_closure, 1, __ATOMIC_RELAXED);
+    else if (tag == JAV_TAG_CELL) __atomic_sub_fetch(&g_live_cell, 1, __ATOMIC_RELAXED);
+    else if (tag == JAV_TAG_TASK) __atomic_sub_fetch(&g_live_task, 1, __ATOMIC_RELAXED);
+    else if (tag == JAV_TAG_CHANNEL) __atomic_sub_fetch(&g_live_channel, 1, __ATOMIC_RELAXED);
+    else if (tag == JAV_TAG_MUTEX) __atomic_sub_fetch(&g_live_mutex, 1, __ATOMIC_RELAXED);
+    else if (tag == JAV_TAG_SEM) __atomic_sub_fetch(&g_live_sem, 1, __ATOMIC_RELAXED);
+    else if (tag == JAV_TAG_PTR) __atomic_sub_fetch(&g_live_ptr, 1, __ATOMIC_RELAXED);
+    else if (tag == JAV_TAG_FFI_LIB || tag == JAV_TAG_FFI_FN) __atomic_sub_fetch(&g_live_ffi, 1, __ATOMIC_RELAXED);
+    else if (tag == JAV_TAG_THREAD) __atomic_sub_fetch(&g_live_thread, 1, __ATOMIC_RELAXED);
+    else if (tag == JAV_TAG_TMUTEX || tag == JAV_TAG_TSEM || tag == JAV_TAG_TCHAN) __atomic_sub_fetch(&g_live_sync, 1, __ATOMIC_RELAXED);
 }
 
 void jav_rt_record_alloc_obj(int64_t tag) { record_alloc(tag); }
 void jav_rt_record_free_obj(int64_t tag)  { record_free(tag); }
+void jav_rt_worker_enter(void)            { __atomic_add_fetch(&g_active_workers, 1, __ATOMIC_ACQ_REL); }
+void jav_rt_worker_leave(void)            { __atomic_sub_fetch(&g_active_workers, 1, __ATOMIC_ACQ_REL); }
+int64_t jav_rt_active_workers(void)       { return __atomic_load_n(&g_active_workers, __ATOMIC_ACQUIRE); }
 
 static void gc_track(JavGCHeader *hdr, int64_t kind) {
     hdr->refcount = 1;
     hdr->gc_refs = 0;
     hdr->gc_kind = kind;
     hdr->gc_state = GC_STATE_NORMAL;
+    pthread_mutex_lock(&g_gc_lock);
     hdr->gc_prev = g_gc_tail;
     hdr->gc_next = NULL;
     if (g_gc_tail) g_gc_tail->gc_next = hdr;
     else g_gc_head = hdr;
     g_gc_tail = hdr;
     g_gc_candidates++;
+    pthread_mutex_unlock(&g_gc_lock);
 }
 
-static void gc_untrack(JavGCHeader *hdr) {
+static void gc_untrack_locked(JavGCHeader *hdr) {
     if (hdr->gc_prev) hdr->gc_prev->gc_next = hdr->gc_next;
     else if (g_gc_head == hdr) g_gc_head = hdr->gc_next;
     if (hdr->gc_next) hdr->gc_next->gc_prev = hdr->gc_prev;
@@ -109,6 +124,12 @@ static void gc_untrack(JavGCHeader *hdr) {
     hdr->gc_prev = NULL;
     hdr->gc_next = NULL;
     if (g_gc_candidates > 0) g_gc_candidates--;
+}
+
+static void gc_untrack(JavGCHeader *hdr) {
+    pthread_mutex_lock(&g_gc_lock);
+    gc_untrack_locked(hdr);
+    pthread_mutex_unlock(&g_gc_lock);
 }
 
 void jav_rt_gc_track_obj(JavGCHeader *hdr, int64_t kind) { gc_track(hdr, kind); }
@@ -165,7 +186,8 @@ void jav_rt_init(void) {
     g_live_allocs = g_live_str = g_live_list = g_live_dict = 0;
     g_live_closure = g_live_cell = g_live_task = 0;
     g_live_channel = g_live_mutex = g_live_sem = 0;
-    g_live_ptr = g_live_ffi = 0;
+    g_live_ptr = g_live_ffi = g_live_thread = g_live_sync = 0;
+    g_active_workers = 0;
     g_total_allocs = g_total_frees = g_peak_allocs = 0;
     g_gc_head = g_gc_tail = NULL;
     g_gc_candidates = 0;
@@ -187,23 +209,25 @@ void jav_rt_print_stats(void) {
         "  Total allocations: %lld\n"
         "  Total frees:       %lld\n"
         "  Peak live objects: %lld\n"
-        "  Live objects:      %lld (str=%lld, list=%lld, dict=%lld, closure=%lld, cell=%lld, task=%lld, chan=%lld, mutex=%lld, sem=%lld, ptr=%lld, ffi=%lld)\n",
+        "  Live objects:      %lld (str=%lld, list=%lld, dict=%lld, closure=%lld, cell=%lld, task=%lld, chan=%lld, mutex=%lld, sem=%lld, ptr=%lld, ffi=%lld, thread=%lld, sync=%lld)\n",
         JAV_RT_ABI_VERSION,
-        (long long)g_total_allocs,
-        (long long)g_total_frees,
-        (long long)g_peak_allocs,
-        (long long)g_live_allocs,
-        (long long)g_live_str,
-        (long long)g_live_list,
-        (long long)g_live_dict,
-        (long long)g_live_closure,
-        (long long)g_live_cell,
-        (long long)g_live_task,
-        (long long)g_live_channel,
-        (long long)g_live_mutex,
-        (long long)g_live_sem,
-        (long long)g_live_ptr,
-        (long long)g_live_ffi);
+        (long long)__atomic_load_n(&g_total_allocs, __ATOMIC_RELAXED),
+        (long long)__atomic_load_n(&g_total_frees, __ATOMIC_RELAXED),
+        (long long)__atomic_load_n(&g_peak_allocs, __ATOMIC_RELAXED),
+        (long long)__atomic_load_n(&g_live_allocs, __ATOMIC_RELAXED),
+        (long long)__atomic_load_n(&g_live_str, __ATOMIC_RELAXED),
+        (long long)__atomic_load_n(&g_live_list, __ATOMIC_RELAXED),
+        (long long)__atomic_load_n(&g_live_dict, __ATOMIC_RELAXED),
+        (long long)__atomic_load_n(&g_live_closure, __ATOMIC_RELAXED),
+        (long long)__atomic_load_n(&g_live_cell, __ATOMIC_RELAXED),
+        (long long)__atomic_load_n(&g_live_task, __ATOMIC_RELAXED),
+        (long long)__atomic_load_n(&g_live_channel, __ATOMIC_RELAXED),
+        (long long)__atomic_load_n(&g_live_mutex, __ATOMIC_RELAXED),
+        (long long)__atomic_load_n(&g_live_sem, __ATOMIC_RELAXED),
+        (long long)__atomic_load_n(&g_live_ptr, __ATOMIC_RELAXED),
+        (long long)__atomic_load_n(&g_live_ffi, __ATOMIC_RELAXED),
+        (long long)__atomic_load_n(&g_live_thread, __ATOMIC_RELAXED),
+        (long long)__atomic_load_n(&g_live_sync, __ATOMIC_RELAXED));
 }
 
 void jav_rt_gc_print_stats(void) {
@@ -251,29 +275,41 @@ void jav_rt_shutdown(void) {
     }
     if ((!stats_env || stats_env[0] != '1') && leaks_env && leaks_env[0] == '1') {
         fprintf(stderr,
-                "JAV Native Leak Check: live=%lld (str=%lld, list=%lld, dict=%lld, closure=%lld, cell=%lld, task=%lld, chan=%lld, mutex=%lld, sem=%lld, ptr=%lld, ffi=%lld)\n",
-                (long long)g_live_allocs, (long long)g_live_str, (long long)g_live_list,
-                (long long)g_live_dict, (long long)g_live_closure, (long long)g_live_cell,
-                (long long)g_live_task, (long long)g_live_channel, (long long)g_live_mutex,
-                (long long)g_live_sem, (long long)g_live_ptr, (long long)g_live_ffi);
+                "JAV Native Leak Check: live=%lld (str=%lld, list=%lld, dict=%lld, closure=%lld, cell=%lld, task=%lld, chan=%lld, mutex=%lld, sem=%lld, ptr=%lld, ffi=%lld, thread=%lld, sync=%lld)\n",
+                (long long)__atomic_load_n(&g_live_allocs, __ATOMIC_RELAXED),
+                (long long)__atomic_load_n(&g_live_str, __ATOMIC_RELAXED),
+                (long long)__atomic_load_n(&g_live_list, __ATOMIC_RELAXED),
+                (long long)__atomic_load_n(&g_live_dict, __ATOMIC_RELAXED),
+                (long long)__atomic_load_n(&g_live_closure, __ATOMIC_RELAXED),
+                (long long)__atomic_load_n(&g_live_cell, __ATOMIC_RELAXED),
+                (long long)__atomic_load_n(&g_live_task, __ATOMIC_RELAXED),
+                (long long)__atomic_load_n(&g_live_channel, __ATOMIC_RELAXED),
+                (long long)__atomic_load_n(&g_live_mutex, __ATOMIC_RELAXED),
+                (long long)__atomic_load_n(&g_live_sem, __ATOMIC_RELAXED),
+                (long long)__atomic_load_n(&g_live_ptr, __ATOMIC_RELAXED),
+                (long long)__atomic_load_n(&g_live_ffi, __ATOMIC_RELAXED),
+                (long long)__atomic_load_n(&g_live_thread, __ATOMIC_RELAXED),
+                (long long)__atomic_load_n(&g_live_sync, __ATOMIC_RELAXED));
     }
 }
 
-int64_t jav_rt_live_allocs(void)  { return g_live_allocs; }
-int64_t jav_rt_live_str(void)     { return g_live_str; }
-int64_t jav_rt_live_list(void)    { return g_live_list; }
-int64_t jav_rt_live_dict(void)    { return g_live_dict; }
-int64_t jav_rt_live_closure(void) { return g_live_closure; }
-int64_t jav_rt_live_cell(void)    { return g_live_cell; }
-int64_t jav_rt_live_task(void)    { return g_live_task; }
-int64_t jav_rt_live_channel(void) { return g_live_channel; }
-int64_t jav_rt_live_mutex(void)   { return g_live_mutex; }
-int64_t jav_rt_live_sem(void)     { return g_live_sem; }
-int64_t jav_rt_live_ptr(void)     { return g_live_ptr; }
-int64_t jav_rt_live_ffi(void)     { return g_live_ffi; }
-int64_t jav_rt_total_allocs(void) { return g_total_allocs; }
-int64_t jav_rt_total_frees(void)  { return g_total_frees; }
-int64_t jav_rt_peak_allocs(void)  { return g_peak_allocs; }
+int64_t jav_rt_live_allocs(void)  { return __atomic_load_n(&g_live_allocs, __ATOMIC_RELAXED); }
+int64_t jav_rt_live_str(void)     { return __atomic_load_n(&g_live_str, __ATOMIC_RELAXED); }
+int64_t jav_rt_live_list(void)    { return __atomic_load_n(&g_live_list, __ATOMIC_RELAXED); }
+int64_t jav_rt_live_dict(void)    { return __atomic_load_n(&g_live_dict, __ATOMIC_RELAXED); }
+int64_t jav_rt_live_closure(void) { return __atomic_load_n(&g_live_closure, __ATOMIC_RELAXED); }
+int64_t jav_rt_live_cell(void)    { return __atomic_load_n(&g_live_cell, __ATOMIC_RELAXED); }
+int64_t jav_rt_live_task(void)    { return __atomic_load_n(&g_live_task, __ATOMIC_RELAXED); }
+int64_t jav_rt_live_channel(void) { return __atomic_load_n(&g_live_channel, __ATOMIC_RELAXED); }
+int64_t jav_rt_live_mutex(void)   { return __atomic_load_n(&g_live_mutex, __ATOMIC_RELAXED); }
+int64_t jav_rt_live_sem(void)     { return __atomic_load_n(&g_live_sem, __ATOMIC_RELAXED); }
+int64_t jav_rt_live_ptr(void)     { return __atomic_load_n(&g_live_ptr, __ATOMIC_RELAXED); }
+int64_t jav_rt_live_ffi(void)     { return __atomic_load_n(&g_live_ffi, __ATOMIC_RELAXED); }
+int64_t jav_rt_live_thread(void)  { return __atomic_load_n(&g_live_thread, __ATOMIC_RELAXED); }
+int64_t jav_rt_live_sync(void)    { return __atomic_load_n(&g_live_sync, __ATOMIC_RELAXED); }
+int64_t jav_rt_total_allocs(void) { return __atomic_load_n(&g_total_allocs, __ATOMIC_RELAXED); }
+int64_t jav_rt_total_frees(void)  { return __atomic_load_n(&g_total_frees, __ATOMIC_RELAXED); }
+int64_t jav_rt_peak_allocs(void)  { return __atomic_load_n(&g_peak_allocs, __ATOMIC_RELAXED); }
 
 /* ---------- Exception Handling ---------- */
 
@@ -406,6 +442,10 @@ void jav_rt_retain_val(int64_t bits, int64_t tag) {
     else if (tag == JAV_TAG_PTR) jav_rt_ptr_retain((JavPtr *)(uintptr_t)bits);
     else if (tag == JAV_TAG_FFI_LIB) jav_rt_ffi_lib_retain((JavFfiLib *)(uintptr_t)bits);
     else if (tag == JAV_TAG_FFI_FN) jav_rt_ffi_fn_retain((JavFfiFn *)(uintptr_t)bits);
+    else if (tag == JAV_TAG_THREAD) jav_rt_thread_retain((JavThreadHandle *)(uintptr_t)bits);
+    else if (tag == JAV_TAG_TMUTEX) jav_rt_tmutex_retain((JavTMutex *)(uintptr_t)bits);
+    else if (tag == JAV_TAG_TSEM) jav_rt_tsem_retain((JavTSem *)(uintptr_t)bits);
+    else if (tag == JAV_TAG_TCHAN) jav_rt_tchan_retain((JavTChan *)(uintptr_t)bits);
 }
 
 void jav_rt_release_val(int64_t bits, int64_t tag) {
@@ -422,6 +462,10 @@ void jav_rt_release_val(int64_t bits, int64_t tag) {
     else if (tag == JAV_TAG_PTR) jav_rt_ptr_release((JavPtr *)(uintptr_t)bits);
     else if (tag == JAV_TAG_FFI_LIB) jav_rt_ffi_lib_release((JavFfiLib *)(uintptr_t)bits);
     else if (tag == JAV_TAG_FFI_FN) jav_rt_ffi_fn_release((JavFfiFn *)(uintptr_t)bits);
+    else if (tag == JAV_TAG_THREAD) jav_rt_thread_release((JavThreadHandle *)(uintptr_t)bits);
+    else if (tag == JAV_TAG_TMUTEX) jav_rt_tmutex_release((JavTMutex *)(uintptr_t)bits);
+    else if (tag == JAV_TAG_TSEM) jav_rt_tsem_release((JavTSem *)(uintptr_t)bits);
+    else if (tag == JAV_TAG_TCHAN) jav_rt_tchan_release((JavTChan *)(uintptr_t)bits);
 }
 
 /* ---------- Strings ---------- */
@@ -448,17 +492,20 @@ JavStr *jav_rt_str_from_cstr(const char *cstr) {
 }
 
 JavStr *jav_rt_str_retain(JavStr *s) {
-    if (!s || s->refcount == JAV_IMMORTAL_REF) return s;
-    if (s->refcount <= 0) jav_rt_panic("Use-after-free detected on string retain.", "<native>", 0);
-    s->refcount++;
+    if (!s) return s;
+    int64_t rc = jav_rc_load(&s->refcount);
+    if (rc == JAV_IMMORTAL_REF) return s;
+    if (rc <= 0) jav_rt_panic("Use-after-free detected on string retain.", "<native>", 0);
+    jav_rc_inc(&s->refcount);
     return s;
 }
 
 void jav_rt_str_release(JavStr *s) {
-    if (!s || s->refcount == JAV_IMMORTAL_REF) return;
-    if (s->refcount <= 0) jav_rt_panic("Double-free detected on string release.", "<native>", 0);
-    s->refcount--;
-    if (s->refcount == 0) {
+    if (!s) return;
+    int64_t rc = jav_rc_load(&s->refcount);
+    if (rc == JAV_IMMORTAL_REF) return;
+    if (rc <= 0) jav_rt_panic("Double-free detected on string release.", "<native>", 0);
+    if (jav_rc_dec(&s->refcount) == 0) {
         free(s->data);
         free(s);
         record_free(JAV_TAG_STR);
@@ -532,6 +579,10 @@ static JavStr *format_value_seen(int64_t bits, int64_t tag, int nested, const vo
         case JAV_TAG_PTR:     return jav_rt_str_from_cstr("<pointer>");
         case JAV_TAG_FFI_LIB: return jav_rt_str_from_cstr("<ffi_library>");
         case JAV_TAG_FFI_FN:  return jav_rt_str_from_cstr("<ffi_function>");
+        case JAV_TAG_THREAD:  return jav_rt_str_from_cstr("<thread>");
+        case JAV_TAG_TMUTEX:  return jav_rt_str_from_cstr("<thread_mutex>");
+        case JAV_TAG_TSEM:    return jav_rt_str_from_cstr("<thread_semaphore>");
+        case JAV_TAG_TCHAN:   return jav_rt_str_from_cstr("<thread_channel>");
         default:              return jav_rt_str_from_cstr("unknown");
     }
 }
@@ -609,6 +660,10 @@ JavStr *jav_rt_type_of(int64_t tag) {
         case JAV_TAG_PTR:     return jav_rt_str_from_cstr("pointer");
         case JAV_TAG_FFI_LIB: return jav_rt_str_from_cstr("ffi_library");
         case JAV_TAG_FFI_FN:  return jav_rt_str_from_cstr("ffi_function");
+        case JAV_TAG_THREAD:  return jav_rt_str_from_cstr("thread");
+        case JAV_TAG_TMUTEX:  return jav_rt_str_from_cstr("thread_mutex");
+        case JAV_TAG_TSEM:    return jav_rt_str_from_cstr("thread_semaphore");
+        case JAV_TAG_TCHAN:   return jav_rt_str_from_cstr("thread_channel");
         default:              return jav_rt_str_from_cstr("unknown");
     }
 }
@@ -836,19 +891,20 @@ JavList *jav_rt_list_new(int64_t capacity) {
 }
 
 JavList *jav_rt_list_retain(JavList *list) {
-    if (!list || list->gc.refcount == JAV_IMMORTAL_REF) return list;
-    if (list->gc.gc_state == GC_STATE_DYING) return list;
-    if (list->gc.refcount <= 0) jav_rt_panic("Use-after-free detected on list retain.", "<native>", 0);
-    list->gc.refcount++;
+    if (!list) return list;
+    int64_t rc = jav_rc_load(&list->gc.refcount);
+    if (rc == JAV_IMMORTAL_REF || list->gc.gc_state == GC_STATE_DYING) return list;
+    if (rc <= 0) jav_rt_panic("Use-after-free detected on list retain.", "<native>", 0);
+    jav_rc_inc(&list->gc.refcount);
     return list;
 }
 
 void jav_rt_list_release(JavList *list) {
-    if (!list || list->gc.refcount == JAV_IMMORTAL_REF) return;
-    if (list->gc.gc_state == GC_STATE_DYING) return;
-    if (list->gc.refcount <= 0) jav_rt_panic("Double-free detected on list release.", "<native>", 0);
-    list->gc.refcount--;
-    if (list->gc.refcount == 0) {
+    if (!list) return;
+    int64_t rc = jav_rc_load(&list->gc.refcount);
+    if (rc == JAV_IMMORTAL_REF || list->gc.gc_state == GC_STATE_DYING) return;
+    if (rc <= 0) jav_rt_panic("Double-free detected on list release.", "<native>", 0);
+    if (jav_rc_dec(&list->gc.refcount) == 0) {
         list->gc.gc_state = GC_STATE_DYING;
         gc_untrack(&list->gc);
         for (int64_t i = 0; i < list->length; i++) {
@@ -1030,19 +1086,20 @@ JavDict *jav_rt_dict_new(int64_t capacity) {
 }
 
 JavDict *jav_rt_dict_retain(JavDict *dict) {
-    if (!dict || dict->gc.refcount == JAV_IMMORTAL_REF) return dict;
-    if (dict->gc.gc_state == GC_STATE_DYING) return dict;
-    if (dict->gc.refcount <= 0) jav_rt_panic("Use-after-free detected on dict retain.", "<native>", 0);
-    dict->gc.refcount++;
+    if (!dict) return dict;
+    int64_t rc = jav_rc_load(&dict->gc.refcount);
+    if (rc == JAV_IMMORTAL_REF || dict->gc.gc_state == GC_STATE_DYING) return dict;
+    if (rc <= 0) jav_rt_panic("Use-after-free detected on dict retain.", "<native>", 0);
+    jav_rc_inc(&dict->gc.refcount);
     return dict;
 }
 
 void jav_rt_dict_release(JavDict *dict) {
-    if (!dict || dict->gc.refcount == JAV_IMMORTAL_REF) return;
-    if (dict->gc.gc_state == GC_STATE_DYING) return;
-    if (dict->gc.refcount <= 0) jav_rt_panic("Double-free detected on dict release.", "<native>", 0);
-    dict->gc.refcount--;
-    if (dict->gc.refcount == 0) {
+    if (!dict) return;
+    int64_t rc = jav_rc_load(&dict->gc.refcount);
+    if (rc == JAV_IMMORTAL_REF || dict->gc.gc_state == GC_STATE_DYING) return;
+    if (rc <= 0) jav_rt_panic("Double-free detected on dict release.", "<native>", 0);
+    if (jav_rc_dec(&dict->gc.refcount) == 0) {
         dict->gc.gc_state = GC_STATE_DYING;
         gc_untrack(&dict->gc);
         jav_rt_dict_clear(dict);
@@ -1191,16 +1248,15 @@ JavCell *jav_rt_cell_new(int64_t bits, int64_t tag) {
 
 JavCell *jav_rt_cell_retain(JavCell *cell) {
     if (!cell || cell->gc.gc_state == GC_STATE_DYING) return cell;
-    if (cell->gc.refcount <= 0) jav_rt_panic("Use-after-free detected on cell retain.", "<native>", 0);
-    cell->gc.refcount++;
+    if (jav_rc_load(&cell->gc.refcount) <= 0) jav_rt_panic("Use-after-free detected on cell retain.", "<native>", 0);
+    jav_rc_inc(&cell->gc.refcount);
     return cell;
 }
 
 void jav_rt_cell_release(JavCell *cell) {
     if (!cell || cell->gc.gc_state == GC_STATE_DYING) return;
-    if (cell->gc.refcount <= 0) jav_rt_panic("Double-free detected on cell release.", "<native>", 0);
-    cell->gc.refcount--;
-    if (cell->gc.refcount == 0) {
+    if (jav_rc_load(&cell->gc.refcount) <= 0) jav_rt_panic("Double-free detected on cell release.", "<native>", 0);
+    if (jav_rc_dec(&cell->gc.refcount) == 0) {
         cell->gc.gc_state = GC_STATE_DYING;
         gc_untrack(&cell->gc);
         jav_rt_release_val(cell->value.bits, cell->value.tag);
@@ -1235,16 +1291,15 @@ JavClosure *jav_rt_closure_new(void *fn_ptr, int64_t env_len) {
 
 JavClosure *jav_rt_closure_retain(JavClosure *cl) {
     if (!cl || cl->gc.gc_state == GC_STATE_DYING) return cl;
-    if (cl->gc.refcount <= 0) jav_rt_panic("Use-after-free detected on closure retain.", "<native>", 0);
-    cl->gc.refcount++;
+    if (jav_rc_load(&cl->gc.refcount) <= 0) jav_rt_panic("Use-after-free detected on closure retain.", "<native>", 0);
+    jav_rc_inc(&cl->gc.refcount);
     return cl;
 }
 
 void jav_rt_closure_release(JavClosure *cl) {
     if (!cl || cl->gc.gc_state == GC_STATE_DYING) return;
-    if (cl->gc.refcount <= 0) jav_rt_panic("Double-free detected on closure release.", "<native>", 0);
-    cl->gc.refcount--;
-    if (cl->gc.refcount == 0) {
+    if (jav_rc_load(&cl->gc.refcount) <= 0) jav_rt_panic("Double-free detected on closure release.", "<native>", 0);
+    if (jav_rc_dec(&cl->gc.refcount) == 0) {
         cl->gc.gc_state = GC_STATE_DYING;
         gc_untrack(&cl->gc);
         for (int64_t i = 0; i < cl->env_len; i++) {
@@ -1371,7 +1426,14 @@ static void gc_mark_cb(JavGCHeader *child, void *ctx) {
 }
 
 int64_t jav_rt_gc_collect(void) {
-    if (!g_gc_enabled || g_gc_in_progress || g_gc_candidates == 0) return 0;
+    /* Owner-thread safe GC contract: never collect while worker threads are active
+     * (prevents reclaiming objects referenced on another thread's native stack). */
+    if (__atomic_load_n(&g_active_workers, __ATOMIC_ACQUIRE) > 0) return 0;
+    pthread_mutex_lock(&g_gc_lock);
+    if (!g_gc_enabled || g_gc_in_progress || g_gc_candidates == 0) {
+        pthread_mutex_unlock(&g_gc_lock);
+        return 0;
+    }
     g_gc_in_progress = 1;
     double t0 = now_ms();
 
@@ -1419,7 +1481,7 @@ int64_t jav_rt_gc_collect(void) {
         }
         /* Untrack all dying objects before releasing any non-cyclic leaf references (e.g. JavStr) */
         for (int64_t i = 0; i < garbage_count; i++) {
-            gc_untrack(garbage[i]);
+            gc_untrack_locked(garbage[i]);
         }
         /* Release non-dying children (strings) safely; dying cycles are skipped via GC_STATE_DYING */
         for (int64_t i = 0; i < garbage_count; i++) {
@@ -1523,10 +1585,12 @@ int64_t jav_rt_gc_collect(void) {
     g_gc_last_ms = elapsed;
     g_gc_total_ms += elapsed;
     g_gc_in_progress = 0;
+    pthread_mutex_unlock(&g_gc_lock);
     return garbage_count;
 }
 
 JavGCStats jav_rt_gc_stats(void) {
+    pthread_mutex_lock(&g_gc_lock);
     JavGCStats st = {
         g_gc_enabled,
         g_gc_cycles,
@@ -1535,11 +1599,12 @@ JavGCStats jav_rt_gc_stats(void) {
         g_gc_last_ms,
         g_gc_total_ms,
     };
+    pthread_mutex_unlock(&g_gc_lock);
     return st;
 }
 
-void jav_rt_gc_enable(void)  { g_gc_enabled = 1; }
-void jav_rt_gc_disable(void) { g_gc_enabled = 0; }
+void jav_rt_gc_enable(void)  { pthread_mutex_lock(&g_gc_lock); g_gc_enabled = 1; pthread_mutex_unlock(&g_gc_lock); }
+void jav_rt_gc_disable(void) { pthread_mutex_lock(&g_gc_lock); g_gc_enabled = 0; pthread_mutex_unlock(&g_gc_lock); }
 
 /* ---------- Deep Equality & Native Expect Assertions ---------- */
 

@@ -119,6 +119,9 @@ class IROp(str, Enum):
     EXPECT_BOOL = "expect.bool"
     EXPECT_NONE = "expect.none"
 
+    # Native OS thread spawn (`pthread_create`)
+    THREAD_SPAWN = "thread.spawn"       # dst(thread) = spawn(extra=(fn_ir_name, ret_tag), args=(opt_arg,))
+
     # Cross-module shared mutable globals (.bss storage)
     GLOBAL_GET = "global.get"           # dst = load global(extra = sym_name)
     GLOBAL_SET = "global.set"           # store global(extra = sym_name, args=(val,))

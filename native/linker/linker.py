@@ -15,7 +15,8 @@ _RT_STDLIB_SRC = _NATIVE_ROOT / "runtime" / "src" / "jav_stdlib.c"
 _RT_ASYNC_SRC = _NATIVE_ROOT / "runtime" / "src" / "jav_async.c"
 _RT_NET_SRC = _NATIVE_ROOT / "runtime" / "src" / "jav_net.c"
 _RT_SYS_SRC = _NATIVE_ROOT / "runtime" / "src" / "jav_sys.c"
-_RT_SOURCES = (_RT_SRC, _RT_STDLIB_SRC, _RT_ASYNC_SRC, _RT_NET_SRC, _RT_SYS_SRC)
+_RT_THREAD_SRC = _NATIVE_ROOT / "runtime" / "src" / "jav_thread.c"
+_RT_SOURCES = (_RT_SRC, _RT_STDLIB_SRC, _RT_ASYNC_SRC, _RT_NET_SRC, _RT_SYS_SRC, _RT_THREAD_SRC)
 _RT_BUILD_DIR = _NATIVE_ROOT / "runtime" / "build"
 
 
@@ -23,6 +24,7 @@ def ensure_native_runtime(
     *,
     debug: bool = False,
     sanitize_address: bool = False,
+    sanitize_thread: bool = False,
     pic: bool = False,
 ) -> Path:
     """Compile C11 runtime sources into cached static archive `libjav_rt*.a`."""
@@ -36,7 +38,9 @@ def ensure_native_runtime(
 
     _RT_BUILD_DIR.mkdir(parents=True, exist_ok=True)
     parts: list[str] = []
-    if sanitize_address:
+    if sanitize_thread:
+        parts.append("tsan")
+    elif sanitize_address:
         parts.append("asan")
     elif debug:
         parts.append("debug")
@@ -59,10 +63,12 @@ def ensure_native_runtime(
         "-std=c11",
         "-Wall",
         "-Wextra",
-        "-O0" if (debug or sanitize_address) else "-O2",
-        *(["-g"] if (debug or sanitize_address) else []),
+        "-pthread",
+        "-O0" if (debug or sanitize_address or sanitize_thread) else "-O2",
+        *(["-g"] if (debug or sanitize_address or sanitize_thread) else []),
         *(["-fPIC"] if pic else []),
         *(["-fsanitize=address", "-fno-omit-frame-pointer"] if sanitize_address else []),
+        *(["-fsanitize=thread", "-fno-omit-frame-pointer"] if sanitize_thread else []),
         f"-I{_RT_INCLUDE}",
     ]
     objs: list[str] = []
@@ -95,6 +101,7 @@ def link_executable(
     runtime_lib: Path,
     debug: bool = False,
     sanitize_address: bool = False,
+    sanitize_thread: bool = False,
 ) -> Path:
     """Link a compiled native `.o` object file and `libjav_rt.a` into an ELF64 binary."""
     gcc_bin = shutil.which("gcc") or shutil.which("cc")
@@ -106,8 +113,10 @@ def link_executable(
 
     cmd = [
         gcc_bin,
-        *(["-g"] if (debug or sanitize_address) else []),
+        "-pthread",
+        *(["-g"] if (debug or sanitize_address or sanitize_thread) else []),
         *(["-fsanitize=address", "-fno-omit-frame-pointer"] if sanitize_address else []),
+        *(["-fsanitize=thread", "-fno-omit-frame-pointer"] if sanitize_thread else []),
         "-o",
         str(output_exe),
         str(obj_path),
@@ -154,6 +163,7 @@ def build_shared_library(
         gcc_bin,
         "-shared",
         "-fPIC",
+        "-pthread",
         *(["-g"] if debug else []),
         "-o",
         str(output_so),

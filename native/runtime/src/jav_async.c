@@ -20,10 +20,10 @@
 
 #define GC_STATE_DYING 2
 
-static JavTask **g_tasks = NULL;
-static int64_t   g_task_len = 0;
-static int64_t   g_task_cap = 0;
-static int64_t   g_sched_cursor = 0;
+static _Thread_local JavTask **g_tasks = NULL;
+static _Thread_local int64_t   g_task_len = 0;
+static _Thread_local int64_t   g_task_cap = 0;
+static _Thread_local int64_t   g_sched_cursor = 0;
 
 static int64_t mono_ms(void) {
     struct timespec ts;
@@ -90,16 +90,15 @@ JavTask *jav_rt_task_new(JavTaskStepFn step_fn, void *user_ctx, void (*cleanup_f
 
 JavTask *jav_rt_task_retain(JavTask *task) {
     if (!task || task->gc.gc_state == GC_STATE_DYING) return task;
-    if (task->gc.refcount <= 0) jav_rt_panic("Use-after-free detected on task retain.", "<native>", 0);
-    task->gc.refcount++;
+    if (jav_rc_load(&task->gc.refcount) <= 0) jav_rt_panic("Use-after-free detected on task retain.", "<native>", 0);
+    jav_rc_inc(&task->gc.refcount);
     return task;
 }
 
 void jav_rt_task_release(JavTask *task) {
     if (!task || task->gc.gc_state == GC_STATE_DYING) return;
-    if (task->gc.refcount <= 0) jav_rt_panic("Double-free detected on task release.", "<native>", 0);
-    task->gc.refcount--;
-    if (task->gc.refcount == 0) {
+    if (jav_rc_load(&task->gc.refcount) <= 0) jav_rt_panic("Double-free detected on task release.", "<native>", 0);
+    if (jav_rc_dec(&task->gc.refcount) == 0) {
         task->gc.gc_state = GC_STATE_DYING;
         jav_rt_gc_untrack_obj(&task->gc);
         if (task->cleanup_fn && task->user_ctx) {
@@ -603,16 +602,15 @@ JavChannel *jav_rt_channel_new(int64_t capacity, const char *filename, int64_t l
 
 JavChannel *jav_rt_channel_retain(JavChannel *ch) {
     if (!ch || ch->gc.gc_state == GC_STATE_DYING) return ch;
-    if (ch->gc.refcount <= 0) jav_rt_panic("Use-after-free detected on channel retain.", "<native>", 0);
-    ch->gc.refcount++;
+    if (jav_rc_load(&ch->gc.refcount) <= 0) jav_rt_panic("Use-after-free detected on channel retain.", "<native>", 0);
+    jav_rc_inc(&ch->gc.refcount);
     return ch;
 }
 
 void jav_rt_channel_release(JavChannel *ch) {
     if (!ch || ch->gc.gc_state == GC_STATE_DYING) return;
-    if (ch->gc.refcount <= 0) jav_rt_panic("Double-free detected on channel release.", "<native>", 0);
-    ch->gc.refcount--;
-    if (ch->gc.refcount == 0) {
+    if (jav_rc_load(&ch->gc.refcount) <= 0) jav_rt_panic("Double-free detected on channel release.", "<native>", 0);
+    if (jav_rc_dec(&ch->gc.refcount) == 0) {
         ch->gc.gc_state = GC_STATE_DYING;
         jav_rt_gc_untrack_obj(&ch->gc);
         for (int64_t i = 0; i < ch->buf_len; i++) jav_rt_release_val(ch->buf[i].bits, ch->buf[i].tag);
@@ -769,16 +767,15 @@ JavMutex *jav_rt_mutex_new(void) {
 
 JavMutex *jav_rt_mutex_retain(JavMutex *m) {
     if (!m || m->gc.gc_state == GC_STATE_DYING) return m;
-    if (m->gc.refcount <= 0) jav_rt_panic("Use-after-free detected on mutex retain.", "<native>", 0);
-    m->gc.refcount++;
+    if (jav_rc_load(&m->gc.refcount) <= 0) jav_rt_panic("Use-after-free detected on mutex retain.", "<native>", 0);
+    jav_rc_inc(&m->gc.refcount);
     return m;
 }
 
 void jav_rt_mutex_release(JavMutex *m) {
     if (!m || m->gc.gc_state == GC_STATE_DYING) return;
-    if (m->gc.refcount <= 0) jav_rt_panic("Double-free detected on mutex release.", "<native>", 0);
-    m->gc.refcount--;
-    if (m->gc.refcount == 0) {
+    if (jav_rc_load(&m->gc.refcount) <= 0) jav_rt_panic("Double-free detected on mutex release.", "<native>", 0);
+    if (jav_rc_dec(&m->gc.refcount) == 0) {
         m->gc.gc_state = GC_STATE_DYING;
         jav_rt_gc_untrack_obj(&m->gc);
         for (int64_t i = 0; i < m->wait_len; i++) jav_rt_task_release(m->waiters[i]);
@@ -833,16 +830,15 @@ JavSemaphore *jav_rt_sem_new(int64_t initial, const char *filename, int64_t line
 
 JavSemaphore *jav_rt_sem_retain(JavSemaphore *s) {
     if (!s || s->gc.gc_state == GC_STATE_DYING) return s;
-    if (s->gc.refcount <= 0) jav_rt_panic("Use-after-free detected on semaphore retain.", "<native>", 0);
-    s->gc.refcount++;
+    if (jav_rc_load(&s->gc.refcount) <= 0) jav_rt_panic("Use-after-free detected on semaphore retain.", "<native>", 0);
+    jav_rc_inc(&s->gc.refcount);
     return s;
 }
 
 void jav_rt_sem_release(JavSemaphore *s) {
     if (!s || s->gc.gc_state == GC_STATE_DYING) return;
-    if (s->gc.refcount <= 0) jav_rt_panic("Double-free detected on semaphore release.", "<native>", 0);
-    s->gc.refcount--;
-    if (s->gc.refcount == 0) {
+    if (jav_rc_load(&s->gc.refcount) <= 0) jav_rt_panic("Double-free detected on semaphore release.", "<native>", 0);
+    if (jav_rc_dec(&s->gc.refcount) == 0) {
         s->gc.gc_state = GC_STATE_DYING;
         jav_rt_gc_untrack_obj(&s->gc);
         for (int64_t i = 0; i < s->wait_len; i++) jav_rt_task_release(s->waiters[i]);

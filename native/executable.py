@@ -27,7 +27,7 @@ from native.modules import load_module_graph
 from native.ownership import insert_arc_in_module, verify_ownership
 from native.target import TargetTriple, detect_host_target
 
-JAV_NATIVE_ABI_VERSION = 6
+JAV_NATIVE_ABI_VERSION = 7
 
 
 @dataclass(frozen=True)
@@ -82,6 +82,7 @@ def compile_to_native(
     debug: bool = False,
     use_regalloc: bool = True,
     sanitize_address: bool = False,
+    sanitize_thread: bool = False,
     emit_asm_only: bool = False,
     target_kind: str = "executable",
     target: TargetTriple | None = None,
@@ -159,13 +160,18 @@ def compile_to_native(
                 runtime_lib = ensure_native_runtime(debug=debug, sanitize_address=sanitize_address, pic=True)
                 build_shared_library(obj_path, out_exe, runtime_lib=runtime_lib, debug=debug)
             else:
-                runtime_lib = ensure_native_runtime(debug=debug, sanitize_address=sanitize_address)
+                runtime_lib = ensure_native_runtime(
+                    debug=debug,
+                    sanitize_address=sanitize_address,
+                    sanitize_thread=sanitize_thread,
+                )
                 link_executable(
                     obj_path,
                     out_exe,
                     runtime_lib=runtime_lib,
                     debug=debug,
                     sanitize_address=sanitize_address,
+                    sanitize_thread=sanitize_thread,
                 )
 
     elapsed_ms = (time.perf_counter() - t_start) * 1000.0

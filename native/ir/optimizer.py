@@ -279,6 +279,7 @@ _NEVER_REMOVE_OPS: frozenset[IROp] = frozenset(
         IROp.TASK_TAKE_RESULT,
         IROp.TASK_COMPLETE,
         IROp.TASK_FAIL_EXC,
+        IROp.THREAD_SPAWN,
         IROp.GLOBAL_GET,
         IROp.GLOBAL_SET,
         IROp.EXPECT_EQ,

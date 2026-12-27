@@ -4,19 +4,23 @@
 #include <stdint.h>
 
 /*
- * JAV Native Runtime ABI v6 (JAV v1.1.0)
+ * JAV Native Runtime ABI v7 (JAV v1.2.0)
  *
  * Stable C ABI called by machine code emitted from JAV's x86-64 and ARM64 backends.
  * Zero Python dependencies.
  *
- * Changes from ABI v5 -> v6:
- * - Adds JAV_TAG_PTR = 13 (controlled opaque pointer with ownership & bounds checks).
- * - Adds JAV_TAG_FFI_LIB = 14 (dlopen handle) & JAV_TAG_FFI_FN = 15 (validated C FFI fn).
- * - Adds Platform Abstraction Layer (jav_platform.h) & OS/env/process/system modules.
- * - Links `-ldl` for dynamic library loading.
+ * Changes from ABI v6 -> v7:
+ * - Atomic ARC reference counts + mutex-protected GC tracking list with
+ *   active-worker collection deferral.
+ * - Per-thread TLS exception state, try depth, async scheduler, and PRNG state.
+ * - Adds native POSIX pthread OS threading:
+ *   JAV_TAG_THREAD = 16 (JavThreadHandle*), JAV_TAG_TMUTEX = 17 (JavTMutex*),
+ *   JAV_TAG_TSEM = 18 (JavTSem*), JAV_TAG_TCHAN = 19 (JavTChan*).
+ * - Enforces Sendable-only value transfer across OS threads.
+ * - Links `-pthread` in addition to `-lm -lssl -lcrypto -ldl`.
  */
 
-#define JAV_RT_ABI_VERSION 6
+#define JAV_RT_ABI_VERSION 7
 
 #define JAV_TAG_NONE    0
 #define JAV_TAG_BOOL    1
@@ -34,6 +38,10 @@
 #define JAV_TAG_PTR     13
 #define JAV_TAG_FFI_LIB 14
 #define JAV_TAG_FFI_FN  15
+#define JAV_TAG_THREAD  16
+#define JAV_TAG_TMUTEX  17
+#define JAV_TAG_TSEM    18
+#define JAV_TAG_TCHAN   19
 
 #define JAV_PTR_BORROWED 0
 #define JAV_PTR_OWNED    1
@@ -205,6 +213,11 @@ typedef struct JavFfiFn {
     int param_types[JAV_FFI_MAX_ARGS];
 } JavFfiFn;
 
+typedef struct JavThreadHandle JavThreadHandle;
+typedef struct JavTMutex JavTMutex;
+typedef struct JavTSem JavTSem;
+typedef struct JavTChan JavTChan;
+
 typedef struct JavGCStats {
     int64_t enabled;
     int64_t cycles;
@@ -230,6 +243,8 @@ int64_t    jav_rt_live_mutex(void);
 int64_t    jav_rt_live_sem(void);
 int64_t    jav_rt_live_ptr(void);
 int64_t    jav_rt_live_ffi(void);
+int64_t    jav_rt_live_thread(void);
+int64_t    jav_rt_live_sync(void);
 int64_t    jav_rt_total_allocs(void);
 int64_t    jav_rt_total_frees(void);
 int64_t    jav_rt_peak_allocs(void);
@@ -247,6 +262,15 @@ void jav_rt_gc_track_obj(JavGCHeader *hdr, int64_t kind);
 void jav_rt_gc_untrack_obj(JavGCHeader *hdr);
 void jav_rt_record_alloc_obj(int64_t tag);
 void jav_rt_record_free_obj(int64_t tag);
+void jav_rt_worker_enter(void);
+void jav_rt_worker_leave(void);
+int64_t jav_rt_active_workers(void);
+int64_t jav_rt_is_sendable_tag(int64_t tag);
+
+/* Native atomic refcount helpers (TSan-clean) */
+static inline int64_t jav_rc_load(int64_t *rc) { return __atomic_load_n(rc, __ATOMIC_ACQUIRE); }
+static inline int64_t jav_rc_inc(int64_t *rc)  { return __atomic_add_fetch(rc, 1, __ATOMIC_RELAXED); }
+static inline int64_t jav_rc_dec(int64_t *rc)  { return __atomic_sub_fetch(rc, 1, __ATOMIC_ACQ_REL); }
 
 /* Explicit exception handling (zero setjmp/longjmp; ARC-safe unwinding) */
 void    jav_rt_try_push(void);
@@ -496,6 +520,40 @@ JavDict *jav_rt_os_stat(JavStr *path, const char *filename, int64_t line);
 JavDict *jav_rt_system_info(void);
 JavDict *jav_rt_proc_run(JavStr *program, JavList *args, double timeout_sec, const char *filename, int64_t line);
 void     jav_rt_proc_exit(int64_t code);
+
+/* Native POSIX OS Threading, Sync Primitives & Cross-Thread Channels (jav_thread.c) */
+JavThreadHandle *jav_rt_thread_spawn_fn(void *fn_ptr, int64_t ret_tag, const char *filename, int64_t line);
+JavThreadHandle *jav_rt_thread_spawn_fn1(void *fn_ptr, int64_t arg_bits, int64_t arg_tag, int64_t ret_tag, const char *filename, int64_t line);
+JavThreadHandle *jav_rt_thread_retain(JavThreadHandle *h);
+void             jav_rt_thread_release(JavThreadHandle *h);
+int64_t          jav_rt_thread_join(JavThreadHandle *h, int64_t expected_tag, const char *filename, int64_t line);
+int64_t          jav_rt_thread_detach(JavThreadHandle *h, const char *filename, int64_t line);
+int64_t          jav_rt_thread_is_alive(JavThreadHandle *h);
+int64_t          jav_rt_thread_current_id(void);
+void             jav_rt_thread_sleep_ms(int64_t ms, const char *filename, int64_t line);
+
+JavTMutex       *jav_rt_tmutex_new(void);
+JavTMutex       *jav_rt_tmutex_retain(JavTMutex *m);
+void             jav_rt_tmutex_release(JavTMutex *m);
+int64_t          jav_rt_tmutex_acquire(JavTMutex *m, const char *filename, int64_t line);
+int64_t          jav_rt_tmutex_try_acquire(JavTMutex *m);
+int64_t          jav_rt_tmutex_release_lock(JavTMutex *m, const char *filename, int64_t line);
+
+JavTSem         *jav_rt_tsem_new(int64_t initial, const char *filename, int64_t line);
+JavTSem         *jav_rt_tsem_retain(JavTSem *s);
+void             jav_rt_tsem_release(JavTSem *s);
+int64_t          jav_rt_tsem_acquire(JavTSem *s);
+int64_t          jav_rt_tsem_post(JavTSem *s);
+int64_t          jav_rt_tsem_available(JavTSem *s);
+
+JavTChan        *jav_rt_tchan_new(void);
+JavTChan        *jav_rt_tchan_retain(JavTChan *ch);
+void             jav_rt_tchan_release(JavTChan *ch);
+int64_t          jav_rt_tchan_send(JavTChan *ch, int64_t bits, int64_t tag, const char *filename, int64_t line);
+int64_t          jav_rt_tchan_receive(JavTChan *ch, int64_t expected_tag, const char *filename, int64_t line);
+JavDict         *jav_rt_tchan_try_receive(JavTChan *ch, const char *filename, int64_t line);
+int64_t          jav_rt_tchan_close(JavTChan *ch);
+int64_t          jav_rt_tchan_is_closed(JavTChan *ch);
 
 /* Native expect assertions */
 void jav_rt_expect_eq(int64_t a_bits, int64_t a_tag, int64_t b_bits, int64_t b_tag, const char *filename, int64_t line);

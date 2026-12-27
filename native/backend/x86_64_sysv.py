@@ -156,7 +156,7 @@ class X86_64SysVBackend(NativeBackend):
                     ".globl jav_lib_abi_version",
                     ".type jav_lib_abi_version, @function",
                     "jav_lib_abi_version:",
-                    "    movq $6, %rax",
+                    "    movq $7, %rax",
                     "    ret",
                     ".size jav_lib_abi_version, .-jav_lib_abi_version",
                     "",
@@ -1015,6 +1015,32 @@ class X86_64SysVBackend(NativeBackend):
             self._emit_rt_call(lines, "jav_rt_task_fail_from_exc", [("slot", str(args[0]))])
             return
 
+        if op == IROp.THREAD_SPAWN:
+            assert dst is not None
+            w_name, ret_tag, _src_file = ins.extra
+            w_sym = _safe_sym(str(w_name))
+            if args:
+                self._emit_rt_call(
+                    lines,
+                    "jav_rt_thread_spawn_fn1",
+                    [
+                        ("lea", w_sym),
+                        ("slot", str(args[0])),
+                        ("imm", str(ins.arg_types[0].runtime_tag())),
+                        ("imm", str(ret_tag)),
+                        ("lea", fname_lbl),
+                        ("imm", str(ins.line)),
+                    ],
+                )
+            else:
+                self._emit_rt_call(
+                    lines,
+                    "jav_rt_thread_spawn_fn",
+                    [("lea", w_sym), ("imm", str(ret_tag)), ("lea", fname_lbl), ("imm", str(ins.line))],
+                )
+            self._store_slot(lines, dst, "%rax")
+            return
+
         if op == IROp.GLOBAL_GET:
             assert dst is not None
             gsym = str(ins.extra)
@@ -1185,7 +1211,7 @@ class X86_64SysVBackend(NativeBackend):
                 gp_loads.append(("slot", str(args[1])))
                 gp_loads.append(("imm", str(arg_types[1].runtime_tag())))
                 gp_loads.append(("slot", str(args[2])))
-            elif c_sym in ("jav_rt_channel_send", "jav_rt_channel_try_send"):
+            elif c_sym in ("jav_rt_channel_send", "jav_rt_channel_try_send", "jav_rt_tchan_send"):
                 gp_loads.append(("slot", str(args[0])))
                 gp_loads.append(("slot", str(args[1])))
                 gp_loads.append(("imm", str(arg_types[1].runtime_tag())))
@@ -1220,7 +1246,7 @@ class X86_64SysVBackend(NativeBackend):
         if dst is not None:
             if returns_f64_xmm:
                 self._store_f64_xmm(lines, dst, "%xmm0")
-            elif c_sym == "jav_rt_ffi_call" and ret_type == IRType.F64:
+            elif c_sym in ("jav_rt_ffi_call", "jav_rt_thread_join", "jav_rt_tchan_receive") and ret_type == IRType.F64:
                 lines.append("    movq %rax, %xmm0")
                 self._store_f64_xmm(lines, dst, "%xmm0")
             else:

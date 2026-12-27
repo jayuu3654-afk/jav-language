@@ -135,3 +135,11 @@ def verify_ir_module(module: IRModule) -> None:
                             filename=module.filename,
                             line=instr.line,
                         )
+                elif instr.op == IROp.THREAD_SPAWN:
+                    fn_name = instr.extra[0] if isinstance(instr.extra, tuple) else str(instr.extra)
+                    if fn_name not in fn_map:
+                        raise JavIRVerificationError(
+                            f"THREAD_SPAWN targets unknown IR function '{fn_name}'.",
+                            filename=module.filename,
+                            line=instr.line,
+                        )

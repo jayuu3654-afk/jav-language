@@ -1976,6 +1976,67 @@ class ASTLowerer:
             fn_name = expr.callee.name
             std_mod = self._stdlib_imports.get(alias)
             if std_mod is not None:
+                # Special native OS thread spawn taking a function symbol directly
+                if std_mod == "thread" and fn_name == "spawn":
+                    if len(expr.arguments) not in (1, 2):
+                        raise JavNativeCompileError(
+                            "thread.spawn expects 1 or 2 arguments (worker function [, Sendable arg]).",
+                            filename=self.filename,
+                            line=line,
+                            column=col,
+                        )
+                    worker_expr = expr.arguments[0]
+                    if not isinstance(worker_expr, Identifier):
+                        raise JavNativeCompileError(
+                            "thread.spawn expects a named top-level function.",
+                            filename=self.filename,
+                            line=line,
+                            column=col,
+                        )
+                    w_ir = self._local_fn_map.get(worker_expr.name)
+                    w_sig = self._fn_sigs.get(w_ir) if w_ir else None
+                    if w_sig is None:
+                        raise JavNativeCompileError(
+                            f"Unknown worker function '{worker_expr.name}' passed to thread.spawn.",
+                            filename=self.filename,
+                            line=line,
+                            column=col,
+                        )
+                    spawn_args: tuple[int, ...] = ()
+                    spawn_types: tuple[IRType, ...] = ()
+                    if len(expr.arguments) == 2:
+                        if len(w_sig.params) != 1:
+                            raise JavNativeCompileError(
+                                f"Worker '{worker_expr.name}' expects {len(w_sig.params)} arg(s), but 1 arg was passed to thread.spawn.",
+                                filename=self.filename,
+                                line=line,
+                                column=col,
+                            )
+                        a_slot = self._lower_expr(expr.arguments[1])
+                        spawn_args = (a_slot.index,)
+                        spawn_types = (a_slot.ir_type,)
+                    elif len(w_sig.params) != 0:
+                        raise JavNativeCompileError(
+                            f"Worker '{worker_expr.name}' expects {len(w_sig.params)} arg(s); pass the argument to thread.spawn.",
+                            filename=self.filename,
+                            line=line,
+                            column=col,
+                        )
+                    dst = self._cur_fn.new_slot("__thr", IRType.THREAD)  # type: ignore[union-attr]
+                    self._emit(
+                        IRInstr(
+                            op=IROp.THREAD_SPAWN,
+                            dst=dst.index,
+                            args=spawn_args,
+                            arg_types=spawn_types,
+                            extra=(w_sig.ir_name, w_sig.return_type.runtime_tag(), self.filename),
+                            ir_type=IRType.THREAD,
+                            line=line,
+                            column=col,
+                        )
+                    )
+                    self._emit_exc_check(line, col)
+                    return dst
                 spec = NATIVE_STDLIB_FUNCTIONS.get(std_mod, {}).get(fn_name)
                 if spec is None:
                     raise JavNativeCompileError(
@@ -1985,6 +2046,32 @@ class ASTLowerer:
                         column=col,
                     )
                 return self._emit_stdlib_call_ir(spec, expr.arguments, f"{std_mod}.{fn_name}", line, col)
+            # Support method syntax on native thread sync handles: lock.acquire(), ch.send(v), etc.
+            if alias in self._vars and self._vars[alias].ir_type in (IRType.TMUTEX, IRType.TSEM, IRType.TCHAN):
+                recv_t = self._vars[alias].ir_type
+                method_map: dict[tuple[IRType, str], str] = {
+                    (IRType.TMUTEX, "acquire"): "acquire",
+                    (IRType.TMUTEX, "try_acquire"): "try_acquire",
+                    (IRType.TMUTEX, "release"): "release",
+                    (IRType.TSEM, "acquire"): "sem_acquire",
+                    (IRType.TSEM, "release"): "sem_release",
+                    (IRType.TSEM, "available"): "sem_available",
+                    (IRType.TCHAN, "send"): "send",
+                    (IRType.TCHAN, "receive"): "receive",
+                    (IRType.TCHAN, "try_receive"): "try_receive",
+                    (IRType.TCHAN, "close"): "close",
+                    (IRType.TCHAN, "is_closed"): "is_closed",
+                }
+                mapped = method_map.get((recv_t, fn_name))
+                if mapped is not None:
+                    spec = NATIVE_STDLIB_FUNCTIONS["thread"][mapped]
+                    return self._emit_stdlib_call_ir(
+                        spec,
+                        [Identifier(name=alias, line=line, column=col), *expr.arguments],
+                        f"{recv_t.value}.{fn_name}",
+                        line,
+                        col,
+                    )
             exports = self._module_exports.get(alias)
             if exports is not None:
                 ir_name = exports.get(fn_name)
@@ -2160,6 +2247,8 @@ class ASTLowerer:
             arg_slots.append(self._emit_const(IRType.I64, 0, line=line, col=col))
         elif spec.c_symbol == "jav_rt_sem_new" and len(arg_slots) == 0:
             arg_slots.append(self._emit_const(IRType.I64, 1, line=line, col=col))
+        elif spec.c_symbol == "jav_rt_tsem_new" and len(arg_slots) == 0:
+            arg_slots.append(self._emit_const(IRType.I64, 1, line=line, col=col))
         elif spec.c_symbol == "jav_rt_ptr_read_text" and len(arg_slots) == 1:
             arg_slots.append(self._emit_const(IRType.I64, 0, line=line, col=col))
         elif spec.c_symbol == "jav_rt_env_get" and len(arg_slots) == 1:
@@ -2260,6 +2349,11 @@ class ASTLowerer:
                 "page_size": IRType.I64,
                 "pid": IRType.I64,
                 "cwd": IRType.STR,
+            }
+        elif spec.c_symbol == "jav_rt_tchan_try_receive":
+            self._slot_dict_fields[dst.index] = {
+                "ok": IRType.BOOL,
+                "value": self._pending_type_hint or IRType.I64,
             }
 
         # Typed JSON literal inference: `json.parse('{"name": "Javed", "age": 16}')`

@@ -23,6 +23,10 @@ class IRType(str, Enum):
     PTR = "pointer"     # Controlled opaque native pointer (JavPtr*, ARC + GC-tracked)
     FFI_LIB = "ffi_lib" # Native shared library handle (JavFfiLib*, ARC + GC-tracked)
     FFI_FN = "ffi_fn"   # Validated C FFI function handle (JavFfiFn*, ARC + GC-tracked)
+    THREAD = "thread"   # Native OS pthread handle (JavThreadHandle*, atomic ARC)
+    TMUTEX = "tmutex"   # Native OS pthread mutex (JavTMutex*, atomic ARC)
+    TSEM = "tsem"       # Native OS counting semaphore (JavTSem*, atomic ARC)
+    TCHAN = "tchan"     # Native OS cross-thread FIFO channel (JavTChan*, atomic ARC)
     NONE = "none"       # Constant 0 representing JAV `nothing`
     VOID = "void"       # Statement / no-return function result
 
@@ -45,6 +49,10 @@ class IRType(str, Enum):
             IRType.PTR,
             IRType.FFI_LIB,
             IRType.FFI_FN,
+            IRType.THREAD,
+            IRType.TMUTEX,
+            IRType.TSEM,
+            IRType.TCHAN,
         )
 
     def runtime_tag(self) -> int:
@@ -69,6 +77,10 @@ _TAG_MAP: dict[IRType, int] = {
     IRType.PTR: 13,
     IRType.FFI_LIB: 14,
     IRType.FFI_FN: 15,
+    IRType.THREAD: 16,
+    IRType.TMUTEX: 17,
+    IRType.TSEM: 18,
+    IRType.TCHAN: 19,
     IRType.VOID: 0,
 }
 
@@ -104,6 +116,14 @@ def map_annotation_to_ir(annotation: str | None) -> IRType | None:
         return IRType.FFI_LIB
     if low == "ffi_fn":
         return IRType.FFI_FN
+    if low == "thread":
+        return IRType.THREAD
+    if low in ("tmutex", "thread_mutex"):
+        return IRType.TMUTEX
+    if low in ("tsem", "thread_semaphore"):
+        return IRType.TSEM
+    if low in ("tchan", "thread_channel"):
+        return IRType.TCHAN
     if low in ("none", "nothing"):
         return IRType.NONE
     return None

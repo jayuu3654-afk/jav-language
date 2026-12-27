@@ -6,18 +6,16 @@
 
 **JAV** is a simple, readable, beginner-friendly general-purpose programming language with its own lexer, parser, AST, bytecode compiler & VM (`JBC v2`), intermediate representation (JAV IR), and standalone **Linux x86-64 native compiler (`libjav_rt.a`, ABI v5)** — zero `eval()`/`exec()`/`pickle`, and zero Python runtime dependency in native executables.
 
-Current version: **`v1.1.0`** — includes:
+Current version: **`v1.2.0`** — includes:
+- **Native OS Multithreading (`import thread`, ABI v7)** — real POSIX `pthread` threads, `pthread_mutex_t` / `pthread_cond_t` sync, Sendable-only cross-thread channels, atomic ARC, TLS exception/async/PRNG isolation, TSan-verified (0 data races!)
 - Frozen **Interpreter / VM / Native** core language semantics (**mutable nested closures** + **cross-module shared mutable globals** + `true != 1`)
-- **Native C FFI & Controlled Pointers (`import ffi`, ABI v6)** — `dlopen`/`dlsym`, validated signatures, bounds- & ownership-checked buffers (zero `libffi-dev` needed)
-- **OS, Process, Environment, Platform & System modules** (`import os|process|environment|platform|system`) with `fork`+`execvp` safe argv execution and timeouts
-- **Native Static & Shared Libraries** (`jav build lib.jav --target static-lib|shared-lib`)
-- **Parameterized native `async function`s** lowered to cooperative GC-tracked state machines + **native `concurrency` module** (`channel`, `mutex`, `semaphore`)
-- **Stabilized native HTTP/1.1 & HTTPS** (OpenSSL 3, **chunked transfer decoding**, relative redirects, SSRF + DNS rebinding + CRLF injection defense)
-- **ARC + Bacon-Rajan cycle GC**, **ARC-safe `try`/`catch`**, **GP + SSE2 register allocation**, **DWARF `.debug_line` + CFI frames + `.javdebug.json`**
+- **Native C FFI & Controlled Pointers (`import ffi`)**, **OS/Process/Environment/Platform/System modules**, **Static & Shared Libraries (`--target static-lib|shared-lib`)**
+- **Parameterized native `async function`s** + **cooperative `concurrency` module** (distinct from OS threads — see [docs/async-vs-threads.md](docs/async-vs-threads.md))
+- **Stabilized native HTTP/1.1 & HTTPS** (OpenSSL 3, chunked encoding, relative redirects, SSRF + DNS rebinding + CRLF defense)
+- **ARC + Bacon-Rajan cycle GC**, **ARC-safe `try`/`catch`**, **GP + SSE2 regalloc**, **DWARF `.debug_line` + CFI + `.javdebug.json`**
 - **ARM64 Stage B codegen (experimental/code-gen-only on x86-64 host)**
-- **Global short CLI with auto-subfolder lookup**: `jav run check`, `jav build app`, `jav test`, `jav check app`, `jav format app`, `jav memory`, `jav packages`, `jav install`, `jav remove`, `jav help`, `jav version`
 
-See [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md), [CHANGELOG.md](CHANGELOG.md), [docs/ffi-guide.md](docs/ffi-guide.md), [docs/os-integration.md](docs/os-integration.md), [docs/native-libraries.md](docs/native-libraries.md), [docs/thread-safety.md](docs/thread-safety.md), and [docs/index.md](docs/index.md).
+See [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md), [CHANGELOG.md](CHANGELOG.md), [docs/threading-architecture.md](docs/threading-architecture.md), [docs/native-threading.md](docs/native-threading.md), [docs/async-vs-threads.md](docs/async-vs-threads.md), and [docs/thread-safety.md](docs/thread-safety.md).
 
 ## Quick Start
 

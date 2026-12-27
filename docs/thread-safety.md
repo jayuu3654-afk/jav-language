@@ -1,29 +1,17 @@
-# JAV v1.1.0 Runtime Thread-Safety Audit
+# JAV v1.2.0 Runtime Thread-Safety Contract (`ABI v7`)
 
-This document defines the honest concurrency contract for every subsystem inside `libjav_rt.a` (**ABI v6**) in preparation for future native multithreading (v1.2+).
-
-> **Important:** JAV v1.1.0 does **not** enable parallel multi-core OS threading. Native execution remains single-threaded with cooperative `poll()` async scheduling.
-
-## Subsystem Classification
-
-| Subsystem | File(s) | Classification | Notes |
+| Subsystem | File(s) | Status | Guarantee |
 |---|---|---|---|
-| **ARC refcounts** (`JavStr`, `JavList`, `JavDict`, `JavClosure`, `JavCell`, `JavTask`, `JavPtr`, etc.) | `jav_rt.c` | **Thread-confined** | Non-atomic `refcount++`/`--`; safe on single scheduler thread only |
-| **Bacon-Rajan cycle GC** | `jav_rt.c` | **Not yet safe for concurrent execution** | Global intrusive doubly-linked list `g_gc_head`/`g_gc_tail` and `g_gc_in_progress` |
-| **Exception state** | `jav_rt.c` | **Thread-confined** | Global `g_has_exc`, `g_try_depth`, `g_exc_type`, `g_exc_msg` (needs `_Thread_local` in v1.2) |
-| **Async `poll()` scheduler** | `jav_async.c` | **Thread-confined** | Single global `g_tasks` array; cooperative FIFO stepping |
-| **Channels / Mutexes / Semaphores** | `jav_async.c` | **Thread-confined** | Cooperative task-waiter primitives, **not** OS-thread locks |
-| **FFI library handles (`dlopen`/`dlclose`)** | `jav_sys.c` | **Requires external synchronization** | Refcounted wrapper; parent retained by every `JavFfiFn` |
-| **Opaque native pointers (`JavPtr`)** | `jav_sys.c` | **Requires external synchronization** | Ownership/freed flags checked per call on calling thread |
-| **Child process execution (`fork`/`execvp`)** | `jav_sys.c` | **Safe per call (single-threaded)** | Uses `poll()` + `waitpid()` with zero shell invocation |
-| **Environment variables (`getenv`/`setenv`)** | `jav_sys.c` | **Not safe for concurrent mutation** | POSIX `setenv()` is not thread-safe alongside `getenv()` |
-| **HTTP / OpenSSL 3 TLS** | `jav_net.c` | **Thread-confined** | Per-request `SSL_CTX*`/`SSL*` isolated; global OpenSSL init is thread-safe |
-| **PRNG (`random`)** | `jav_stdlib.c` | **Thread-confined** | Global Xoshiro256** state; `random.secure_int` reads `/dev/urandom` |
-| **Cross-module globals (`.bss`)** | emitted `.s` | **Not yet safe for concurrent mutation** | Direct RIP-relative `.quad` loads/stores with ARC retain/release |
+| **ARC refcounts** | `jav_rt.c`, `jav_async.c`, `jav_sys.c`, `jav_thread.c` | **Thread-safe** | Atomic `__atomic_add_fetch` / `__atomic_sub_fetch` (`ACQ_REL` on release) |
+| **Allocation counters** | `jav_rt.c` | **Thread-safe** | Atomic counters + CAS peak update |
+| **Exception state / `try_depth`** | `jav_rt.c` | **Thread-confined (TLS)** | `_Thread_local`; worker exceptions isolated & propagated via `join()` |
+| **Cooperative async scheduler** | `jav_async.c` | **Thread-confined (TLS)** | `_Thread_local`; each OS thread owns its own isolated `poll()` loop |
+| **PRNG (`random`)** | `jav_stdlib.c` | **Thread-confined (TLS)** | `_Thread_local` Xoshiro256** auto-seeded uniquely per thread |
+| **Bacon-Rajan cycle GC** | `jav_rt.c` | **Owner-thread safe** | `g_gc_lock` protects track/untrack; `gc_collect()` defers while `g_active_workers > 0` |
+| **`thread.mutex` / `semaphore` / `channel`** | `jav_thread.c` | **Thread-safe** | Real `pthread_mutex_t` / `pthread_cond_t`; Sendable-only channels |
+| **Cooperative `async` / `concurrency` sync** | `jav_async.c` | **Thread-confined** | Single-threaded scheduler primitives only |
+| **FFI (`dlopen`/`dlsym`) & `JavPtr`** | `jav_sys.c` | **Requires external sync** | Arbitrary foreign C code runs outside JAV safety guarantees |
+| **`environment.set` (`setenv`)** | `jav_sys.c` | **Not safe concurrently** | POSIX `setenv()` races with concurrent `getenv()` |
+| **Cross-module `.bss` globals** | emitted `.s` | **Requires external sync** | Protect shared writes with `thread.mutex` |
 
-## v1.2 Multithreading Prerequisites
-
-1. Move exception state and PRNG state to `_Thread_local`.
-2. Switch `refcount` to atomic refcounts (or per-thread heaps with message passing).
-3. Protect `g_gc_head`/`g_gc_tail` and stop-the-world safepoints, or adopt per-actor heaps.
-4. Keep cooperative `JavChannel`/`JavMutex`/`JavSemaphore` distinct from future OS-thread sync primitives.
+Verified on Linux x86-64 with **ASan, LSan (`live=0`), and ThreadSanitizer (TSan — 0 data races)**.

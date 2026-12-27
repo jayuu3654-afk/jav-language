@@ -216,6 +216,27 @@ NATIVE_STDLIB_FUNCTIONS: dict[str, dict[str, NativeStdlibFn]] = {
         "pid": NativeStdlibFn("jav_rt_os_pid", (), IRType.I64),
         "cwd": NativeStdlibFn("jav_rt_os_cwd", (), IRType.STR),
     },
+    "thread": {
+        "join": NativeStdlibFn("jav_rt_thread_join", (IRType.THREAD,), IRType.I64, has_loc=True, has_expected_tag=True),
+        "detach": NativeStdlibFn("jav_rt_thread_detach", (IRType.THREAD,), IRType.BOOL, has_loc=True),
+        "is_alive": NativeStdlibFn("jav_rt_thread_is_alive", (IRType.THREAD,), IRType.BOOL),
+        "current_id": NativeStdlibFn("jav_rt_thread_current_id", (), IRType.I64),
+        "sleep": NativeStdlibFn("jav_rt_thread_sleep_ms", (IRType.I64,), IRType.NONE, has_loc=True),
+        "mutex": NativeStdlibFn("jav_rt_tmutex_new", (), IRType.TMUTEX),
+        "acquire": NativeStdlibFn("jav_rt_tmutex_acquire", (IRType.TMUTEX,), IRType.BOOL, has_loc=True),
+        "try_acquire": NativeStdlibFn("jav_rt_tmutex_try_acquire", (IRType.TMUTEX,), IRType.BOOL),
+        "release": NativeStdlibFn("jav_rt_tmutex_release_lock", (IRType.TMUTEX,), IRType.BOOL, has_loc=True),
+        "semaphore": NativeStdlibFn("jav_rt_tsem_new", (IRType.I64,), IRType.TSEM, min_args=0, has_loc=True),
+        "sem_acquire": NativeStdlibFn("jav_rt_tsem_acquire", (IRType.TSEM,), IRType.BOOL),
+        "sem_release": NativeStdlibFn("jav_rt_tsem_post", (IRType.TSEM,), IRType.BOOL),
+        "sem_available": NativeStdlibFn("jav_rt_tsem_available", (IRType.TSEM,), IRType.I64),
+        "channel": NativeStdlibFn("jav_rt_tchan_new", (), IRType.TCHAN),
+        "send": NativeStdlibFn("jav_rt_tchan_send", (IRType.TCHAN, IRType.NONE), IRType.BOOL, has_loc=True, uses_box_val=True),
+        "receive": NativeStdlibFn("jav_rt_tchan_receive", (IRType.TCHAN,), IRType.I64, has_loc=True, has_expected_tag=True),
+        "try_receive": NativeStdlibFn("jav_rt_tchan_try_receive", (IRType.TCHAN,), IRType.DICT, has_loc=True),
+        "close": NativeStdlibFn("jav_rt_tchan_close", (IRType.TCHAN,), IRType.BOOL),
+        "is_closed": NativeStdlibFn("jav_rt_tchan_is_closed", (IRType.TCHAN,), IRType.BOOL),
+    },
 }
 
 NATIVE_STDLIB_MODULES: frozenset[str] = frozenset(NATIVE_STDLIB_FUNCTIONS.keys())
