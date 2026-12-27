@@ -2,12 +2,15 @@
   <img src="assets/jav-logo.svg" alt="JAV Programming Language Logo" width="128" height="128">
 </p>
 
-# JAV Programming Language — v1.6.0
+# JAV Programming Language — v1.9.0
 
-**JAV** is a simple, readable, beginner-friendly general-purpose programming language with its own lexer, parser, AST, bytecode compiler & VM (`JBC v2`), intermediate representation (JAV IR), standalone **Linux x86-64 native compiler (`libjav_rt.a`, ABI v9)**, **Qt 6.8.2 desktop GUI framework**, and **real native Android ARM64 execution pipeline (Android ABI v2, verified live on Android 15 `CPH2617`)** — zero `eval()`/`exec()`/`pickle`, and zero Python runtime dependency in native executables or APKs.
+**JAV** is a simple, readable, beginner-friendly general-purpose programming language with its own lexer, parser, AST, bytecode compiler & VM (`JBC v2`), intermediate representation (JAV IR), standalone **Linux x86-64 native compiler (`libjav_rt.a`, ABI v9)**, **Qt 6.8.2 desktop GUI framework**, and **native Android ARM64 runtime (Android ABI v5, UI/closures/lifecycle live-verified on Android 15 `CPH2617` in v1.7.0)** — zero `eval()`/`exec()`/`pickle`, and zero Python runtime dependency in native executables or APKs.
 
-Current version: **`v1.6.0`** — includes:
-- **Real Native Android ARM64 Execution (`android/`, `jav_android_jni.c`, `jav_android_stubs.c`, Android ABI v2)** — compiles real `src/main.jav` through `Arm64AAPCS64Backend` + NDK `aarch64-linux-android<min_sdk>-clang` (`-Wl,--no-undefined`) into `lib/arm64-v8a/libjav_app.so`, registers JNI natives via `RegisterNatives`, executes `jav_fn___jav_main()` on real Android 15 hardware (`CPH2617`), and displays live `show` output in logcat (`tag: JAV`) and native Android `TextView`.
+Current version: **`v1.9.0`** — includes:
+- **Android Hardware Abstraction Layer (`jav_android_hw.h`, `jav_android_hw.c`, Android ABI v5)** — permission state machine with request-once guard (`android_permissions`), generation-tagged camera/sensor/location handle tables with lifecycle cleanup on `onPause`/`onStop`/`onDestroy` (`android_camera`, `android_sensors`, `android_location`, `android_device`, `android_notify`), and `jav android camera check | sensors list | location check` (host ASan + NDK `arm64-v8a` build-tested; live Java-side framework wiring and device testing pending).
+- **Android Native Runtime Parity (`jav_net.c`, `jav_net_v13.c`, `jav_db_ipc.c`, Android ABI v4)** — direct Bionic compilation into `libjav_app.so` (zero `jav_android_stubs.c`, zero glibc): TCP/UDP/DNS/`epoll` async, HTTP/1.1 with SSRF defense, RFC 6455 `ws://` WebSocket (pure-C SHA-1/Base64/`/dev/urandom`), Unix sockets, POSIX pipes, Android shared memory (`ASharedMemory_create` API 26+ / file-backed `mmap` fallback API 24–25), and opt-in `JAV_ANDROID_OPENSSL_DIR` / `JAV_ANDROID_SQLITE_DIR` bundling hooks.
+- **Native Android UI, Closures, Lifecycle & Multi-Module Compilation (`android_ui`, `android`, `jav_android_jni.c`, Android ABI v3)** — real native Android Views via JNI (zero WebView, zero Python), generation-tagged handles, deadlock-safe `JavClosure*` callbacks & `runOnUiThread` dispatch queue, Activity lifecycle callbacks, `load_module_graph` + ARM64 `:got:` PIC closures/globals, and `jav android init <dir>` (live-verified on Android 15 `CPH2617`!).
+- **Real Native Android ARM64 Execution (`android/`, Android ABI v2)** — compiles real `src/main.jav` through `Arm64AAPCS64Backend` + NDK `aarch64-linux-android<min_sdk>-clang` (`-Wl,--no-undefined`) into `lib/arm64-v8a/libjav_app.so` and registers JNI natives via `RegisterNatives`.
 - **Native Desktop GUI Framework (`import gui`, Qt 6.8.2 backend via `libjav_gui_qt6.so`, ABI v9)** — windows, multi-window, 17 native widgets, 4 layouts, events & closures, UI-thread enforcement & `gui.dispatch()`, 2D `QPainter` canvas with PNG export, themes/QSS styling, dialogs, clipboard, notifications, accessibility, and `jav gui info|check|package`
 - **Native Networking, TLS & Linux `epoll` Async (`import net`, ABI v8)** — POSIX TCP/UDP, IPv4/IPv6 DNS, OpenSSL 3 TLS (`SSL_VERIFY_PEER`, SNI, hostname & custom CA verification), nonblocking `epoll` async tasks
 - **RFC 6455 WebSocket (`import websocket`)** — `ws://` & `wss://` client and server-side upgrade, text/binary/ping/pong/close, masking, malformed/oversize rejection
@@ -22,7 +25,7 @@ Current version: **`v1.6.0`** — includes:
 - **ARC + Bacon-Rajan cycle GC**, **ARC-safe `try`/`catch`**, **GP + SSE2 regalloc**, **DWARF `.debug_line` + CFI + `.javdebug.json`**
 - **ARM64 Stage B codegen (experimental/code-gen-only on x86-64 host)**
 
-See [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md), [CHANGELOG.md](CHANGELOG.md), [docs/v15-android-architecture.md](docs/v15-android-architecture.md), [docs/android-toolchain.md](docs/android-toolchain.md), [docs/android-packaging.md](docs/android-packaging.md), [docs/v14-architecture.md](docs/v14-architecture.md), [docs/gui-api.md](docs/gui-api.md), and [docs/thread-safety.md](docs/thread-safety.md).
+See [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md), [CHANGELOG.md](CHANGELOG.md), [docs/android-v19-runtime.md](docs/android-v19-runtime.md), [docs/v18-android-runtime.md](docs/v18-android-runtime.md), [docs/android-v17-ui.md](docs/android-v17-ui.md), [docs/v15-android-architecture.md](docs/v15-android-architecture.md), [docs/android-toolchain.md](docs/android-toolchain.md), [docs/android-packaging.md](docs/android-packaging.md), [docs/v14-architecture.md](docs/v14-architecture.md), [docs/gui-api.md](docs/gui-api.md), and [docs/thread-safety.md](docs/thread-safety.md).
 
 ## Quick Start
 
