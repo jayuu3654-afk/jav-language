@@ -1409,7 +1409,7 @@ def cmd_android(args: list[str]) -> int:
                 package_id=pkg_val,
                 force=force,
             )
-            print(f"Initialized JAV v1.7.0 Android project: {target_dir} ({manifest_path})")
+            print(f"Initialized JAV v1.8.0 Android project: {target_dir} ({manifest_path})")
             return 0
         except Exception as err:
             print(f"Error: {err}", file=sys.stderr)

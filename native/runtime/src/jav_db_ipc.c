@@ -71,12 +71,24 @@ static SqliteAPI g_sq = {0};
 
 static int ensure_sqlite_loaded(const char *filename, int64_t line) {
     if (g_sq.loaded) return 1;
+#ifdef __ANDROID__
+    void *h = dlopen("libsqlite3.so", RTLD_LAZY);
+    if (!h) {
+        jav_rt_panic_typed(
+            "DatabaseError",
+            "Bundled Android SQLite library (libsqlite3.so) not found (set JAV_ANDROID_SQLITE_DIR when building APK).",
+            filename,
+            line);
+        return 0;
+    }
+#else
     void *h = dlopen("libsqlite3.so.0", RTLD_LAZY);
     if (!h) h = dlopen("libsqlite3.so", RTLD_LAZY);
     if (!h) {
         jav_rt_panic_typed("DatabaseError", "Native SQLite library (libsqlite3.so.0) not found on this system.", filename, line);
         return 0;
     }
+#endif
 #define LOAD_SYM(field, sym) \
     *(void **)(&g_sq.field) = dlsym(h, sym); \
     if (!g_sq.field) { \
@@ -603,14 +615,41 @@ static int validate_shm_name(const char *name, const char *filename, int64_t lin
     return 1;
 }
 
+#ifdef __ANDROID__
+typedef int (*JavASharedMemCreateFn)(const char *, size_t);
+
+static int android_shm_fd(const char *name, int64_t size, int create) {
+    if (create) {
+        void *liba = dlopen("libandroid.so", RTLD_LAZY);
+        if (liba) {
+            JavASharedMemCreateFn fn = (JavASharedMemCreateFn)dlsym(liba, "ASharedMemory_create");
+            if (fn) {
+                int fd = fn(name, (size_t)size);
+                if (fd >= 0) return fd;
+            }
+        }
+    }
+    char path[256];
+    const char *tmp = getenv("TMPDIR");
+    if (!tmp || !tmp[0]) tmp = "/data/local/tmp";
+    snprintf(path, sizeof(path), "%s/jav_shm_%s", tmp, (name[0] == '/') ? name + 1 : name);
+    int flags = create ? (O_CREAT | O_RDWR) : O_RDWR;
+    return open(path, flags, 0600);
+}
+#endif
+
 static JavShm *shm_open_impl(JavStr *name, int64_t size, int create, const char *filename, int64_t line) {
     if (!name || !validate_shm_name(name->data, filename, line)) return NULL;
     if (size <= 0 || size > JAV_SHM_MAX_SIZE) {
         jav_rt_panic_typed("IPCError", "Shared memory size must be between 1 and 67108864 bytes.", filename, line);
         return NULL;
     }
+#ifdef __ANDROID__
+    int fd = android_shm_fd(name->data, size, create);
+#else
     int flags = create ? (O_CREAT | O_RDWR) : O_RDWR;
     int fd = shm_open(name->data, flags, 0600);
+#endif
     if (fd < 0) {
         jav_rt_panic_typed("IPCError", strerror(errno), filename, line);
         return NULL;
@@ -725,5 +764,13 @@ JavStr *jav_rt_shm_read_text(JavShm *s, int64_t offset, int64_t max_len, const c
 
 int64_t jav_rt_shm_unlink(JavStr *name, const char *filename, int64_t line) {
     if (!name || !validate_shm_name(name->data, filename, line)) return 0;
+#ifdef __ANDROID__
+    char path[256];
+    const char *tmp = getenv("TMPDIR");
+    if (!tmp || !tmp[0]) tmp = "/data/local/tmp";
+    snprintf(path, sizeof(path), "%s/jav_shm_%s", tmp, (name->data[0] == '/') ? name->data + 1 : name->data);
+    return unlink(path) == 0 ? 1 : 0;
+#else
     return shm_unlink(name->data) == 0 ? 1 : 0;
+#endif
 }

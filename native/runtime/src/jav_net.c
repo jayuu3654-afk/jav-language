@@ -6,8 +6,18 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
+#ifndef JAV_HAS_OPENSSL
+#  if defined(__ANDROID__)
+#    define JAV_HAS_OPENSSL 0
+#  else
+#    define JAV_HAS_OPENSSL 1
+#  endif
+#endif
+
+#if JAV_HAS_OPENSSL
 #include <openssl/err.h>
 #include <openssl/ssl.h>
+#endif
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -199,8 +209,10 @@ typedef struct HttpCtx {
     size_t body_len;
     JavDict *req_headers;
     int fd;
+#if JAV_HAS_OPENSSL
     SSL_CTX *ssl_ctx;
     SSL *ssl;
+#endif
     int state;
     int redirects;
     int64_t timeout_ms;
@@ -210,8 +222,10 @@ typedef struct HttpCtx {
 } HttpCtx;
 
 static void http_close_conn(HttpCtx *ctx) {
+#if JAV_HAS_OPENSSL
     if (ctx->ssl) { SSL_shutdown(ctx->ssl); SSL_free(ctx->ssl); ctx->ssl = NULL; }
     if (ctx->ssl_ctx) { SSL_CTX_free(ctx->ssl_ctx); ctx->ssl_ctx = NULL; }
+#endif
     if (ctx->fd >= 0) { close(ctx->fd); ctx->fd = -1; }
 }
 
@@ -519,6 +533,7 @@ static int64_t http_step(JavTask *task) {
     }
 
     if (ctx->state == HSTATE_TLS) {
+#if JAV_HAS_OPENSSL
         if (!ctx->ssl_ctx) {
             ctx->ssl_ctx = SSL_CTX_new(TLS_client_method());
             if (!ctx->ssl_ctx) { jav_rt_task_fail(task, "NetworkError", "TLS initialization failed."); return 1; }
@@ -538,10 +553,15 @@ static int64_t http_step(JavTask *task) {
             return 1;
         }
         ctx->state = HSTATE_SEND;
+#else
+        jav_rt_task_fail(task, "TLSError", "HTTPS requires OpenSSL 3 bundled for Android (set JAV_ANDROID_OPENSSL_DIR).");
+        return 1;
+#endif
     }
 
     if (ctx->state == HSTATE_SEND) {
         while (ctx->req_sent < ctx->req_len) {
+#if JAV_HAS_OPENSSL
             ssize_t n = ctx->ssl
                 ? SSL_write(ctx->ssl, ctx->req_buf + ctx->req_sent, (int)(ctx->req_len - ctx->req_sent))
                 : send(ctx->fd, ctx->req_buf + ctx->req_sent, ctx->req_len - ctx->req_sent, 0);
@@ -558,6 +578,16 @@ static int64_t http_step(JavTask *task) {
                 jav_rt_task_fail(task, "NetworkError", "Failed sending HTTP request.");
                 return 1;
             }
+#else
+            ssize_t n = send(ctx->fd, ctx->req_buf + ctx->req_sent, ctx->req_len - ctx->req_sent, 0);
+            if (n > 0) {
+                ctx->req_sent += (size_t)n;
+            } else {
+                if (errno == EAGAIN || errno == EWOULDBLOCK) { task->wait_fd = ctx->fd; task->wait_events = POLLOUT; return 0; }
+                jav_rt_task_fail(task, "NetworkError", "Failed sending HTTP request.");
+                return 1;
+            }
+#endif
         }
         ctx->state = HSTATE_RECV;
         ctx->resp_len = 0;
@@ -570,9 +600,13 @@ static int64_t http_step(JavTask *task) {
     if (ctx->state == HSTATE_RECV) {
         char chunk[4096];
         while (1) {
+#if JAV_HAS_OPENSSL
             ssize_t n = ctx->ssl
                 ? SSL_read(ctx->ssl, chunk, (int)sizeof(chunk))
                 : recv(ctx->fd, chunk, sizeof(chunk), 0);
+#else
+            ssize_t n = recv(ctx->fd, chunk, sizeof(chunk), 0);
+#endif
             if (n > 0) {
                 if (ctx->resp_len + (size_t)n > JAV_HTTP_MAX_BODY) {
                     jav_rt_task_fail(task, "NetworkError", "HTTP response exceeds maximum allowed size (10 MB).");
@@ -586,6 +620,7 @@ static int64_t http_step(JavTask *task) {
                 ctx->resp_len += (size_t)n;
             } else if (n == 0) {
                 break; /* EOF: response complete */
+#if JAV_HAS_OPENSSL
             } else if (ctx->ssl) {
                 int err = SSL_get_error(ctx->ssl, (int)n);
                 if (err == SSL_ERROR_WANT_READ)  { task->wait_fd = ctx->fd; task->wait_events = POLLIN;  return 0; }
@@ -593,6 +628,7 @@ static int64_t http_step(JavTask *task) {
                 if (err == SSL_ERROR_ZERO_RETURN) break;
                 jav_rt_task_fail(task, "NetworkError", "Error reading HTTPS response.");
                 return 1;
+#endif
             } else {
                 if (errno == EAGAIN || errno == EWOULDBLOCK) { task->wait_fd = ctx->fd; task->wait_events = POLLIN; return 0; }
                 jav_rt_task_fail(task, "NetworkError", "Error reading HTTP response.");

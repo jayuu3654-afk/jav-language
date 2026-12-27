@@ -7,10 +7,20 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
+#ifndef JAV_HAS_OPENSSL
+#  if defined(__ANDROID__)
+#    define JAV_HAS_OPENSSL 0
+#  else
+#    define JAV_HAS_OPENSSL 1
+#  endif
+#endif
+
+#if JAV_HAS_OPENSSL
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 #include <openssl/ssl.h>
+#endif
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,8 +52,10 @@ struct JavSocket {
     int closed;
     int nonblocking;
     double timeout_sec;
+#if JAV_HAS_OPENSSL
     SSL_CTX *ssl_ctx;
     SSL *ssl;
+#endif
     char unix_path[108];
 };
 
@@ -121,8 +133,10 @@ static JavSocket *socket_alloc(int fd, int is_udp, int is_server, int is_unix, c
     s->closed = 0;
     s->nonblocking = 0;
     s->timeout_sec = JAV_NET_DEFAULT_TMOUT;
+#if JAV_HAS_OPENSSL
     s->ssl_ctx = NULL;
     s->ssl = NULL;
+#endif
     if (unix_path && unix_path[0]) {
         snprintf(s->unix_path, sizeof(s->unix_path), "%s", unix_path);
     }
@@ -149,6 +163,7 @@ JavSocket *jav_rt_socket_retain(JavSocket *s) {
 int64_t jav_rt_net_close(JavSocket *s) {
     if (!s || s->closed) return 0;
     s->closed = 1;
+#if JAV_HAS_OPENSSL
     if (s->ssl) {
         SSL_shutdown(s->ssl);
         SSL_free(s->ssl);
@@ -158,6 +173,7 @@ int64_t jav_rt_net_close(JavSocket *s) {
         SSL_CTX_free(s->ssl_ctx);
         s->ssl_ctx = NULL;
     }
+#endif
     if (s->fd >= 0) {
         close(s->fd);
         s->fd = -1;
@@ -383,6 +399,11 @@ JavSocket *jav_rt_net_tcp_connect(JavStr *host, int64_t port, double timeout_sec
 }
 
 static int perform_tls_handshake(JavSocket *s, const char *host, const char *ca_file, double timeout_sec, char *err_buf, size_t err_sz) {
+#if !JAV_HAS_OPENSSL
+    (void)s; (void)host; (void)ca_file; (void)timeout_sec;
+    snprintf(err_buf, err_sz, "TLS requires OpenSSL 3 bundled for Android (set JAV_ANDROID_OPENSSL_DIR).");
+    return 0;
+#else
     SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
     if (!ctx) {
         snprintf(err_buf, err_sz, "Failed to initialize OpenSSL TLS context.");
@@ -459,9 +480,15 @@ static int perform_tls_handshake(JavSocket *s, const char *host, const char *ca_
     s->ssl_ctx = ctx;
     s->ssl = ssl;
     return 1;
+#endif
 }
 
 JavSocket *jav_rt_net_tls_connect(JavStr *host, int64_t port, double timeout_sec, JavStr *ca_file, const char *filename, int64_t line) {
+#if !JAV_HAS_OPENSSL
+    (void)host; (void)port; (void)timeout_sec; (void)ca_file;
+    jav_rt_panic_typed("TLSError", "TLS requires OpenSSL 3 bundled for Android (set JAV_ANDROID_OPENSSL_DIR).", filename, line);
+    return NULL;
+#else
     if (!host || host->length == 0) {
         jav_rt_panic_typed("TLSError", "TLS host cannot be empty.", filename, line);
         return NULL;
@@ -483,6 +510,7 @@ JavSocket *jav_rt_net_tls_connect(JavStr *host, int64_t port, double timeout_sec
         return NULL;
     }
     return s;
+#endif
 }
 
 JavSocket *jav_rt_net_udp_socket(JavStr *host, int64_t port, const char *filename, int64_t line) {
@@ -560,6 +588,7 @@ static int raw_send_all(JavSocket *s, const void *buf, size_t len, const char *f
     size_t sent = 0;
     int64_t deadline = mono_now_ms() + (int64_t)(clamp_timeout(s->timeout_sec) * 1000.0);
     while (sent < len) {
+#if JAV_HAS_OPENSSL
         if (s->ssl) {
             int n = SSL_write(s->ssl, p + sent, (int)(len - sent));
             if (n > 0) { sent += (size_t)n; continue; }
@@ -573,6 +602,7 @@ static int raw_send_all(JavSocket *s, const void *buf, size_t len, const char *f
             jav_rt_panic_typed("NetworkError", "TLS send failed.", filename, line);
             return -1;
         }
+#endif
         int64_t rem = deadline - mono_now_ms();
         if (rem <= 0) { jav_rt_panic_typed("TimeoutError", "Socket send timed out.", filename, line); return -1; }
         int ev = wait_fd_epoll(s->fd, EPOLLOUT | EPOLLERR | EPOLLHUP, rem);
@@ -595,6 +625,7 @@ static ssize_t raw_recv_some(JavSocket *s, void *buf, size_t max_bytes, const ch
         return -1;
     }
     int64_t tm_ms = (int64_t)(clamp_timeout(s->timeout_sec) * 1000.0);
+#if JAV_HAS_OPENSSL
     if (s->ssl) {
         int64_t deadline = mono_now_ms() + tm_ms;
         for (;;) {
@@ -616,6 +647,7 @@ static ssize_t raw_recv_some(JavSocket *s, void *buf, size_t max_bytes, const ch
             return -1;
         }
     }
+#endif
     int ev = wait_fd_epoll(s->fd, EPOLLIN | EPOLLERR | EPOLLHUP, tm_ms);
     if (ev == 0) {
         jav_rt_panic_typed("TimeoutError", "Socket receive timed out.", filename, line);
@@ -1053,14 +1085,89 @@ JavTask *jav_rt_net_async_receive(JavSocket *s, int64_t max_bytes, const char *f
 
 /* ---------- RFC 6455 WebSocket (Client & Server Upgrade) ---------- */
 
+#if !JAV_HAS_OPENSSL
+static uint32_t jav_rotl32(uint32_t x, int n) { return (x << n) | (x >> (32 - n)); }
+
+static void jav_sha1(const uint8_t *data, size_t len, uint8_t out[20]) {
+    uint32_t h0 = 0x67452301u, h1 = 0xEFCDAB89u, h2 = 0x98BADCFEu, h3 = 0x10325476u, h4 = 0xC3D2E1F0u;
+    size_t padded = ((len + 9 + 63) / 64) * 64;
+    uint8_t *buf = (uint8_t *)calloc(1, padded);
+    if (!buf) return;
+    memcpy(buf, data, len);
+    buf[len] = 0x80;
+    uint64_t bit_len = (uint64_t)len * 8ULL;
+    for (int i = 0; i < 8; i++) buf[padded - 1 - i] = (uint8_t)(bit_len >> (i * 8));
+    for (size_t off = 0; off < padded; off += 64) {
+        uint32_t w[80];
+        for (int i = 0; i < 16; i++) {
+            w[i] = ((uint32_t)buf[off + i*4] << 24) | ((uint32_t)buf[off + i*4 + 1] << 16)
+                 | ((uint32_t)buf[off + i*4 + 2] << 8) | (uint32_t)buf[off + i*4 + 3];
+        }
+        for (int i = 16; i < 80; i++) w[i] = jav_rotl32(w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16], 1);
+        uint32_t a = h0, b = h1, c = h2, d = h3, e = h4;
+        for (int i = 0; i < 80; i++) {
+            uint32_t f, k;
+            if (i < 20)      { f = (b & c) | ((~b) & d); k = 0x5A827999u; }
+            else if (i < 40) { f = b ^ c ^ d;            k = 0x6ED9EBA1u; }
+            else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDCu; }
+            else             { f = b ^ c ^ d;            k = 0xCA62C1D6u; }
+            uint32_t tmp = jav_rotl32(a, 5) + f + e + k + w[i];
+            e = d; d = c; c = jav_rotl32(b, 30); b = a; a = tmp;
+        }
+        h0 += a; h1 += b; h2 += c; h3 += d; h4 += e;
+    }
+    free(buf);
+    uint32_t hs[5] = {h0, h1, h2, h3, h4};
+    for (int i = 0; i < 5; i++) {
+        out[i*4]   = (uint8_t)(hs[i] >> 24);
+        out[i*4+1] = (uint8_t)(hs[i] >> 16);
+        out[i*4+2] = (uint8_t)(hs[i] >> 8);
+        out[i*4+3] = (uint8_t)(hs[i]);
+    }
+}
+
+static void jav_b64_encode(const uint8_t *in, size_t len, char *out) {
+    static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t j = 0;
+    for (size_t i = 0; i < len; i += 3) {
+        uint32_t v = ((uint32_t)in[i]) << 16;
+        if (i + 1 < len) v |= ((uint32_t)in[i + 1]) << 8;
+        if (i + 2 < len) v |= (uint32_t)in[i + 2];
+        out[j++] = tbl[(v >> 18) & 63];
+        out[j++] = tbl[(v >> 12) & 63];
+        out[j++] = (i + 1 < len) ? tbl[(v >> 6) & 63] : '=';
+        out[j++] = (i + 2 < len) ? tbl[v & 63] : '=';
+    }
+    out[j] = '\0';
+}
+
+static void jav_os_rand_bytes(uint8_t *out, size_t len) {
+    int fd = open("/dev/urandom", O_RDONLY);
+    if (fd >= 0) {
+        size_t got = 0;
+        while (got < len) {
+            ssize_t r = read(fd, out + got, len - got);
+            if (r <= 0) break;
+            got += (size_t)r;
+        }
+        close(fd);
+    }
+}
+#endif
+
 static void ws_compute_accept(const char *client_key, char *out_b64, size_t out_sz) {
     char concat[256];
     snprintf(concat, sizeof(concat), "%s%s", client_key, JAV_WS_GUID);
     unsigned char digest[20];
+    char b64[64];
+#if JAV_HAS_OPENSSL
     unsigned int dlen = 0;
     EVP_Digest(concat, strlen(concat), digest, &dlen, EVP_sha1(), NULL);
-    char b64[64];
     EVP_EncodeBlock((unsigned char *)b64, digest, (int)dlen);
+#else
+    jav_sha1((const uint8_t *)concat, strlen(concat), digest);
+    jav_b64_encode(digest, 20, b64);
+#endif
     snprintf(out_b64, out_sz, "%s", b64);
 }
 
@@ -1127,7 +1234,11 @@ static int ws_write_frame(JavWebSocket *ws, uint8_t opcode, const uint8_t *paylo
     }
     uint8_t mask[4] = {0, 0, 0, 0};
     if (ws->is_client) {
+#if JAV_HAS_OPENSSL
         RAND_bytes(mask, 4);
+#else
+        jav_os_rand_bytes(mask, 4);
+#endif
         memcpy(hdr + hlen, mask, 4);
         hlen += 4;
     }
@@ -1202,9 +1313,14 @@ JavWebSocket *jav_rt_ws_connect(JavStr *url, JavStr *ca_file, double timeout_sec
     if (!sock) return NULL;
 
     unsigned char raw_key[16];
-    RAND_bytes(raw_key, 16);
     char key_b64[64];
+#if JAV_HAS_OPENSSL
+    RAND_bytes(raw_key, 16);
     EVP_EncodeBlock((unsigned char *)key_b64, raw_key, 16);
+#else
+    jav_os_rand_bytes(raw_key, 16);
+    jav_b64_encode(raw_key, 16, key_b64);
+#endif
 
     char req[2048];
     int rlen = snprintf(req, sizeof(req),

@@ -166,10 +166,49 @@ def build_android_apk(
                 "jav_thread.c",
                 "jav_sys.c",
                 "jav_gui.c",
+                "jav_net.c",
+                "jav_net_v13.c",
+                "jav_db_ipc.c",
                 "jav_android_jni.c",
-                "jav_android_stubs.c",
             )
         ]
+        extra_cflags: list[str] = []
+        extra_ldflags: list[str] = []
+        extra_bundled_sos: list[Path] = []
+        openssl_bundled = False
+        sqlite_bundled = False
+
+        # Optional cross-built OpenSSL 3 for Android arm64-v8a
+        ossl_dir_env = os.environ.get("JAV_ANDROID_OPENSSL_DIR", "").strip()
+        if ossl_dir_env:
+            od = Path(ossl_dir_env)
+            libssl = od / "lib" / "libssl.so"
+            libcrypto = od / "lib" / "libcrypto.so"
+            if (od / "include" / "openssl" / "ssl.h").is_file() and libssl.is_file() and libcrypto.is_file():
+                extra_cflags += ["-DJAV_HAS_OPENSSL=1", f"-I{od / 'include'}"]
+                extra_ldflags += [f"-L{od / 'lib'}", "-lssl", "-lcrypto"]
+                extra_bundled_sos += [libssl, libcrypto]
+                openssl_bundled = True
+            else:
+                warnings.append(f"JAV_ANDROID_OPENSSL_DIR '{ossl_dir_env}' incomplete; TLS/HTTPS disabled.")
+        else:
+            extra_cflags.append("-DJAV_HAS_OPENSSL=0")
+            warnings.append("OpenSSL 3 not bundled (set JAV_ANDROID_OPENSSL_DIR to enable native HTTPS/TLS/WSS).")
+
+        # Optional cross-built SQLite3 for Android arm64-v8a
+        sq_dir_env = os.environ.get("JAV_ANDROID_SQLITE_DIR", "").strip()
+        if sq_dir_env:
+            sd = Path(sq_dir_env)
+            libsq = sd / "lib" / "libsqlite3.so"
+            if not libsq.is_file():
+                libsq = sd / "libsqlite3.so"
+            if libsq.is_file():
+                extra_bundled_sos.append(libsq)
+                sqlite_bundled = True
+            else:
+                warnings.append(f"JAV_ANDROID_SQLITE_DIR '{sq_dir_env}' missing libsqlite3.so; SQLite disabled.")
+        else:
+            warnings.append("SQLite3 not bundled (set JAV_ANDROID_SQLITE_DIR to bundle libsqlite3.so for Android).")
         # Prefer NDK clang matching declared min_sdk
         ndk_clang = tc.ndk_clang_arm64
         if tc.ndk_root:
@@ -224,10 +263,12 @@ def build_android_apk(
                 "-Wl,--no-undefined",
                 f'-DJAV_ANDROID_ACTIVITY_CLASS="{act_cls_jni}"',
                 f"-I{rt_inc}",
+                *extra_cflags,
                 *jav_inputs,
                 *(str(p) for p in rt_files),
                 "-o",
                 str(so_out),
+                *extra_ldflags,
                 "-lm",
                 "-llog",
                 "-ldl",
@@ -237,7 +278,12 @@ def build_android_apk(
         native_so_bundled = so_out.is_file()
         if native_so_bundled:
             bundled_abis.append("arm64-v8a")
+            for dep_so in extra_bundled_sos:
+                shutil.copy2(dep_so, so_dir / dep_so.name)
     else:
+        openssl_bundled = False
+        sqlite_bundled = False
+        extra_bundled_sos = []
         warnings.append(
             "Android NDK is not installed: APK contains the verified Java bootstrap & DEX shell "
             "without native lib/arm64-v8a/libjav_app.so. Install NDK to compile native JAV code."
@@ -250,8 +296,9 @@ def build_android_apk(
     with zipfile.ZipFile(unsigned_apk, "a", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.write(dex_file, arcname="classes.dex")
         if native_so_bundled:
-            so_path = build_dir / "jniLibs" / "arm64-v8a" / "libjav_app.so"
-            zf.write(so_path, arcname="lib/arm64-v8a/libjav_app.so")
+            so_dir = build_dir / "jniLibs" / "arm64-v8a"
+            for so_path in sorted(so_dir.glob("*.so")):
+                zf.write(so_path, arcname=f"lib/arm64-v8a/{so_path.name}")
 
     # 7. Align with zipalign
     aligned_apk = build_dir / "aligned.apk"
@@ -303,6 +350,10 @@ def build_android_apk(
         "native_so_bundled": native_so_bundled,
         "abis": bundled_abis,
         "modules": compiled_modules,
+        "openssl_bundled": openssl_bundled,
+        "sqlite_bundled": sqlite_bundled,
+        "android_abi_version": 4,
+        "linux_abi_version": 9,
         "signature_verified": sig_ok,
         "aab_supported": False,
         "play_store_ready": False,

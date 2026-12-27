@@ -71,7 +71,7 @@ static void *bg_worker(void *arg) {
 }
 
 int main(void) {
-    assert(jav_android_abi_version() == 3);
+    assert(jav_android_abi_version() == 4);
     jav_android_init();
 
     /* 1. Generation-tagged handle reuse rejects stale handles */

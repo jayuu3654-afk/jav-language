@@ -2,6 +2,20 @@
 
 All notable changes to the JAV programming language are documented here.
 
+## [1.8.0] - 2026-12-27
+
+**Android Native Runtime Parity — Direct `jav_net.c`, `jav_net_v13.c` & `jav_db_ipc.c` Compilation, Pure-C WebSocket SHA-1/Base64, Android Shared Memory & Optional OpenSSL/SQLite Hooks (Android ABI v4; Linux ABI remains v9).**
+
+### Added
+- **Direct Android Bionic Networking, HTTP/1.1, WebSocket & IPC (`android/builder.py`, `jav_net.c`, `jav_net_v13.c`, `jav_db_ipc.c`)**: Replaced `jav_android_stubs.c` in the Android build pipeline with real compiled `jav_net.c`, `jav_net_v13.c`, and `jav_db_ipc.c`. Linked cleanly with NDK `aarch64-linux-android24-clang -shared -fPIC -Wl,--no-undefined` against Bionic (`libm.so`, `liblog.so`, `libdl.so`, `libc.so` — zero glibc, zero stubs).
+- **Pure-C RFC 3174 SHA-1, Base64 & `/dev/urandom` Entropy (`jav_net_v13.c`)**: When `JAV_HAS_OPENSSL=0` (Android default unless OpenSSL is bundled), RFC 6455 `ws://` WebSocket works natively without OpenSSL. `net.tls_connect` and `https://` cleanly raise `TLSError` when OpenSSL is absent.
+- **Android Shared Memory (`jav_db_ipc.c`)**: Uses `ASharedMemory_create` via `dlopen("libandroid.so")` on API 26+, falling back to bounded file-backed `mmap` on API 24–25 (since POSIX `shm_open` is absent in Bionic).
+- **Opt-In External Cross-Build Hooks (`android/builder.py`)**: `JAV_ANDROID_OPENSSL_DIR` (`-DJAV_HAS_OPENSSL=1` + bundle `libssl.so`/`libcrypto.so`) and `JAV_ANDROID_SQLITE_DIR` (bundle `libsqlite3.so` loaded via `dlopen("libsqlite3.so")`). Metadata records `android_abi_version: 4`, `linux_abi_version: 9`, `openssl_bundled`, and `sqlite_bundled`.
+- **Tests, Docs & Example**: `tests/test_v18_android_parity.py` (ASan no-OpenSSL TCP/pipe/`TLSError` harness + NDK `arm64-v8a` ELF64 `NEEDED` audit), `docs/v18-android-runtime.md`, `examples/android/v18/runtime_parity.jav`.
+
+### Changed
+- Bumped version to **`1.8.0`** and `JAV_ANDROID_ABI_VERSION` to **`4`** (Linux `JAV_RT_ABI_VERSION` remains **`9`**).
+
 ## [1.7.0] - 2026-12-27
 
 **Native Android UI Framework, Safe JAV Closure Callbacks, Activity Lifecycle & Multi-Module Compilation (Android ABI v3; Linux ABI remains v9).**

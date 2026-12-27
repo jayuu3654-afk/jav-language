@@ -16,7 +16,7 @@ extern "C" {
  * UI-thread dispatch queue, and native Android View JNI bridge).
  */
 
-#define JAV_ANDROID_ABI_VERSION 3
+#define JAV_ANDROID_ABI_VERSION 4
 
 /* Lifecycle states (strict ordering) */
 #define JAV_AND_STATE_NONE      0
