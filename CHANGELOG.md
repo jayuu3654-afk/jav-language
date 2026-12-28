@@ -2,6 +2,30 @@
 
 All notable changes to the JAV programming language are documented here.
 
+## [2.2.1] - 2026-12-28
+
+**Freestanding Runtime Stabilization & Memory Safety (`native-core`, Linux ABI v9, Android ABI v5).**
+
+### Fixed & Hardened
+- **Allocator & Handle Validation (`native/runtime_core/jav_core_x86_64.s`)**:
+  - `jav_core_alloc`: tightened `SYS_mmap` failure check to `cmpq $-4095, %rax; jae .Lalloc_oom`.
+  - `jav_core_free`: added low/null-page (`< 4096`), 16-byte alignment, bounded 64-slot freed-ring check before dereferencing header, `mapped_size` validation (`>= 4096`, page-aligned, `<= 256 MiB + 4096`), and `SYS_munmap` error check.
+  - Shared `.Lchk_list_handle` validator applied across `retain`, `release`, `append`, `get`, `set`, `pop`, and `clear`.
+  - Capacity overflow guards (`<= 16,777,216` elements) in `jav_rt_list_new` and `jav_rt_list_append`.
+  - Refcount overflow guard in `jav_rt_list_retain`.
+  - Popped and cleared list slots are zeroed to avoid stale pointers in unused backing storage.
+- **Bounded Indirect Cycle Rejection & Show Depth Limit**:
+  - Added `.Llist_contains` (bounded DFS, max depth `64`) in `jav_rt_list_append` and `jav_rt_list_set` so direct and indirect cycles (`A -> B -> A`, `A -> B -> C -> A`) are rejected immediately with exit code `1` while non-cyclic DAGs remain supported.
+  - Added `jav_core_show_depth` recursion guard (max depth `64`) in `jav_rt_show_item`.
+- **CLI Help (`jav.py`)**: Added `jav help runtime`, updated `jav help memory` (ABI v9) and `jav help build` (`--runtime-profile`, `--toolchain`), and used `v{__version__}` in `cmd_runtime`.
+
+### Added
+- **Stabilization & Stress Tests (`tests/test_v221_stabilization.py`)**: Indirect cycle rejection (2-node append/set, 3-node), shared DAG parity, allocator/handle guards (direct `jav_core_free` double-free, misaligned free, low handle, zero/huge alloc, capacity overflow, empty pop), 1,000-cycle + 500-nested-shared stress test (7,000 exact allocations, 0 leaks), CLI help/error tests, and ELF64 header verification.
+
+### Changed
+- Bumped version to **`2.2.1`** (Linux ABI remains **`9`**, Android ABI remains **`5`**).
+- Updated `docs/runtime-v22.md` with exact allocator, freed-ring reuse, indirect-cycle depth, and single-threaded limitations.
+
 ## [2.2.0] - 2026-12-27
 
 **Freestanding Managed Memory & Native Lists (`native-core`, Zero GCC/as/ld/libc, Linux ABI v9, Android ABI v5).**

@@ -431,6 +431,8 @@ _COMMAND_HELP: dict[str, str] = {
         "Examples:\n"
         "  jav build hello.jav\n"
         "  jav build app.jav -o my_app -O2 --debug\n"
+        "  jav build app.jav --runtime-profile native-core -o app_core\n"
+        "  jav build app.jav --toolchain jav --runtime-profile native-core -o app_core\n"
         "  jav build app.jav --arch arm64 --emit-asm"
     ),
     "test": (
@@ -466,7 +468,22 @@ _COMMAND_HELP: dict[str, str] = {
         "Usage:\n"
         "  jav memory [--stats|--objects|--gc|--limits]\n"
         "  jav memory --native [--stats|--leaks|--gc|--gc-stats|--objects]\n"
-        "Inspect Python-hosted logical heap or native ABI v5 ARC + cycle GC diagnostics."
+        "  jav runtime memory\n"
+        "Inspect Python-hosted logical heap, compatibility native ABI v9 ARC + cycle GC,\n"
+        "or freestanding native-core allocator statistics globals."
+    ),
+    "runtime": (
+        "Usage: jav runtime <info | check | doctor | memory | verify>\n"
+        "Inspect and verify JAV runtime profiles (Linux ABI v9; Android ABI v5).\n"
+        "Profiles:\n"
+        "  native-core     Freestanding Linux x86-64 (ZERO gcc/as/ld/libc; single-threaded)\n"
+        "  compatibility   Full C11 libjav_rt.a (dicts, cycle GC, exceptions, net, GUI)\n"
+        "  extended        Reserved for explicitly declared external system libraries\n"
+        "Examples:\n"
+        "  jav runtime info\n"
+        "  jav runtime doctor\n"
+        "  jav runtime memory\n"
+        "  jav runtime verify"
     ),
     "packages": (
         "Usage: jav packages (alias: jav list)\n"
@@ -1638,20 +1655,21 @@ def cmd_runtime(args: list[str]) -> int:
             res = _ctn(p, output_path=exe, opt_level=1, runtime_profile="native-core")
             import subprocess as _sp
             out = _sp.run([str(exe)], capture_output=True, text=True, check=True)
-            print("JAV v2.2.0 native-core runtime verification: OK")
+            print(f"JAV v{__version__} native-core runtime verification: OK")
             print(f"  binary bytes: {res.size_bytes}")
             print(f"  output:       {out.stdout.strip()}")
             print("  libc/gcc/as/ld used: NO")
         return 0
-    print("JAV v2.2.0 Runtime Profiles (Linux ABI v9; Android ABI v5)")
+    print(f"JAV v{__version__} Runtime Profiles (Linux ABI v9; Android ABI v5)")
     print("  native-core:    freestanding x86-64 (mmap/munmap allocator, JavStr, JavList, acyclic policy, ZERO gcc/as/ld/libc)")
     print("  compatibility:  full C11 libjav_rt.a (dicts, cycle GC, exceptions, closures, net, OpenSSL, SQLite, Qt6, pthreads)")
     print("  extended:       reserved for explicitly declared external system libraries")
     if sub in ("memory", "doctor"):
         print("  native-core memory stats globals: jav_core_alloc_count, jav_core_free_count,")
         print("                                    jav_core_live_objects, jav_core_live_bytes, jav_core_peak_bytes")
-        print("  cyclic list policy: direct self-cycles rejected with fatal runtime error (cycle GC deferred).")
-        print("  threading model:    single-threaded (atomic refcounting deferred).")
+        print("  freed-address guard: bounded 64-slot ring buffer (not universal; reuse can alias stale ptrs).")
+        print("  cyclic list policy:  direct and bounded indirect (depth 64) cycles rejected (cycle GC deferred).")
+        print("  threading model:     single-threaded (atomic refcounting deferred).")
     return 0
 
 

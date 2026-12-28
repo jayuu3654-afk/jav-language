@@ -1,6 +1,6 @@
 """Core JAV compiler and interpreter package."""
 
-__version__ = "2.2.0"
+__version__ = "2.2.1"
 
 from compiler.errors import (
     JavAssertionError,

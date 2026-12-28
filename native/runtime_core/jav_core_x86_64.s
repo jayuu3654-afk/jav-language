@@ -1,13 +1,16 @@
-# JAV v2.2.0 Freestanding Linux x86-64 Core Runtime (ABI v9-compatible)
+# JAV v2.2.1 Freestanding Linux x86-64 Core Runtime (ABI v9-compatible)
 # Assembled ONLY by JAV's custom x86-64 assembler (ZERO GCC, ZERO GNU as/ld, ZERO libc).
 #
 # Single-threaded freestanding runtime (atomic refcounting deferred; documented).
 # Supports:
 #   - _start -> main -> Linux exit(rc)
-#   - mmap (syscall 9) / munmap (syscall 11) managed allocator with header magic & stats
+#   - mmap (syscall 9) / munmap (syscall 11) managed allocator with header magic,
+#     alignment/low-pointer validation, munmap error check, and bounded 64-slot freed ring
 #   - JavStr ARC retain/release (immortal refcount = 0x7fffffffffffffff)
 #   - JavList ABI v9: new, retain, release, append, get, set, pop, len, clear, show
-#     with dynamic capacity growth, bounds checking, self-cycle rejection, double-free guard
+#     with dynamic capacity growth, overflow & bounds checking, refcount overflow guard,
+#     handle validation, direct + bounded indirect (depth 64) cycle rejection,
+#     and show recursion depth limit (64)
 #   - write(1, buf, len) stdout output for none, bool, i64, JavStr*, JavList*
 #   - write(2, buf, len) stderr error reporting + exit(1) on fatal runtime errors
 
@@ -61,6 +64,9 @@ jav_core_freed_ring:
     .zero 512               # 64 recently-freed pointers (double-free guard)
 .globl jav_core_freed_idx
 jav_core_freed_idx:
+    .zero 8
+.globl jav_core_show_depth
+jav_core_show_depth:
     .zero 8
 
 .text
@@ -131,8 +137,9 @@ jav_core_alloc:
     syscall
     addq $8, %rsp
     popq %rsi
-    testq %rax, %rax
-    js .Lalloc_oom
+    movq $-4095, %rcx
+    cmpq %rcx, %rax
+    jae .Lalloc_oom
     # Write header
     movabsq $5350655712881685042, %rcx   # 0x4A41564D454D3232
     movq %rcx, 0(%rax)
@@ -186,15 +193,46 @@ jav_core_alloc:
 jav_core_free:
     testq %rdi, %rdi
     je .Lfree_done
+    # Validate low/null-page and 16-byte alignment before dereferencing
+    cmpq $4096, %rdi
+    jb .Lfree_bad
+    movq %rdi, %rcx
+    andq $15, %rcx
+    jne .Lfree_bad
+    # Check bounded 64-slot freed ring BEFORE dereferencing header
+    leaq jav_core_freed_ring(%rip), %rdx
+    xorq %rcx, %rcx
+.Lfree_chk_ring:
+    cmpq $64, %rcx
+    jge .Lfree_ring_ok
+    movq %rcx, %r8
+    shlq $3, %r8
+    movq %rdx, %r9
+    addq %r8, %r9
+    movq 0(%r9), %r10
+    cmpq %rdi, %r10
+    je .Lfree_bad
+    addq $1, %rcx
+    jmp .Lfree_chk_ring
+.Lfree_ring_ok:
     subq $16, %rdi
     movq 0(%rdi), %rax
     movabsq $5350655712881685042, %rcx
     cmpq %rcx, %rax
     jne .Lfree_bad
+    movq 8(%rdi), %rsi
+    # Validate page-rounded mapped_size >= 4096 and <= 256 MiB + 4096
+    cmpq $4096, %rsi
+    jb .Lfree_bad
+    movq %rsi, %rcx
+    andq $4095, %rcx
+    jne .Lfree_bad
+    movabsq $268439552, %rcx
+    cmpq %rcx, %rsi
+    jg .Lfree_bad
     # Clear magic to catch double free
     xorq %rcx, %rcx
     movq %rcx, 0(%rdi)
-    movq 8(%rdi), %rsi
     # Update stats
     movq jav_core_free_count(%rip), %rcx
     addq $1, %rcx
@@ -205,7 +243,7 @@ jav_core_free:
     movq jav_core_live_bytes(%rip), %rcx
     subq %rsi, %rcx
     movq %rcx, jav_core_live_bytes(%rip)
-    # Record freed user pointer in ring buffer (catches unmapped double-free!)
+    # Record freed user pointer in bounded 64-slot ring buffer
     movq %rdi, %r8
     addq $16, %r8
     movq jav_core_freed_idx(%rip), %rcx
@@ -219,12 +257,49 @@ jav_core_free:
     movq %rcx, jav_core_freed_idx(%rip)
     movq $11, %rax          # SYS_munmap
     syscall
+    testq %rax, %rax
+    jne .Lfree_bad
 .Lfree_done:
     ret
 .Lfree_bad:
     leaq .Lerr_dblfree(%rip), %rdi
     movq $39, %rsi
     jmp .Lcore_die
+
+# Internal handle validator for JavList*: checks alignment, low pointer,
+# bounded 64-slot freed ring, gc_kind == 5, gc_state == 1, refcount > 0.
+# Clobbers %rax, %rcx, %rdx, %r8, %r9, %r10. Preserves %rdi.
+.Lchk_list_handle:
+    cmpq $4096, %rdi
+    jb .Lfree_bad
+    movq %rdi, %rcx
+    andq $15, %rcx
+    jne .Lfree_bad
+    leaq jav_core_freed_ring(%rip), %rdx
+    xorq %rcx, %rcx
+.Lchkl_ring:
+    cmpq $64, %rcx
+    jge .Lchkl_meta
+    movq %rcx, %r8
+    shlq $3, %r8
+    movq %rdx, %r9
+    addq %r8, %r9
+    movq 0(%r9), %r10
+    cmpq %rdi, %r10
+    je .Lfree_bad
+    addq $1, %rcx
+    jmp .Lchkl_ring
+.Lchkl_meta:
+    movq 16(%rdi), %rax
+    cmpq $5, %rax
+    jne .Lfree_bad
+    movq 24(%rdi), %rax
+    cmpq $1, %rax
+    jne .Lfree_bad
+    movq 0(%rdi), %rax
+    testq %rax, %rax
+    jle .Lfree_bad
+    ret
 
 .globl jav_core_mmap
 .type jav_core_mmap, @function
@@ -299,6 +374,10 @@ jav_rt_list_new:
     jge .Llnew_cap_ok
     movq $4, %r12
 .Llnew_cap_ok:
+    # Overflow guard: max 16,777,216 elements (16,777,216 * 16 = 256 MiB)
+    movabsq $16777216, %rax
+    cmpq %rax, %r12
+    jg .Lalloc_oom
     movq $72, %rdi
     call jav_core_alloc
     movq %rax, %rbx         # %rbx = JavList*
@@ -326,12 +405,11 @@ jav_rt_list_new:
 jav_rt_list_retain:
     testq %rdi, %rdi
     je .Llret_done
-    movq 24(%rdi), %rax
-    cmpq $1, %rax
-    jne .Lfree_bad
+    call .Lchk_list_handle
     movq 0(%rdi), %rax
-    testq %rax, %rax
-    jle .Lfree_bad
+    movabsq $9223372036854775807, %rcx
+    cmpq %rcx, %rax
+    je .Lalloc_oom
     addq $1, %rax
     movq %rax, 0(%rdi)
     movq %rdi, %rax
@@ -343,33 +421,13 @@ jav_rt_list_retain:
 jav_rt_list_release:
     testq %rdi, %rdi
     je .Llrel_done
-    # Check freed ring BEFORE dereferencing %rdi (prevents SIGSEGV on double-free)
-    leaq jav_core_freed_ring(%rip), %rdx
-    xorq %rcx, %rcx
-.Llrel_chk_ring:
-    cmpq $64, %rcx
-    jge .Llrel_ring_ok
-    movq %rcx, %r8
-    shlq $3, %r8
-    movq %rdx, %r9
-    addq %r8, %r9
-    movq 0(%r9), %r10
-    cmpq %rdi, %r10
-    je .Lfree_bad
-    addq $1, %rcx
-    jmp .Llrel_chk_ring
-.Llrel_ring_ok:
+    call .Lchk_list_handle
     pushq %rbp
     movq %rsp, %rbp
     pushq %rbx
     pushq %r12
     movq %rdi, %rbx
-    movq 24(%rbx), %rax
-    cmpq $1, %rax
-    jne .Lfree_bad
     movq 0(%rbx), %rax
-    testq %rax, %rax
-    jle .Lfree_bad
     subq $1, %rax
     movq %rax, 0(%rbx)
     testq %rax, %rax
@@ -414,6 +472,64 @@ jav_rt_list_len:
     xorq %rax, %rax
     ret
 
+# Internal bounded DFS cycle detector:
+# .Llist_contains(node=%rdi, target=%rsi, depth=%rdx) -> %rax (1 if reachable or depth >= 64)
+.Llist_contains:
+    cmpq %rsi, %rdi
+    je .Lcyc_yes
+    cmpq $64, %rdx
+    jge .Lcyc_yes
+    pushq %rbp
+    movq %rsp, %rbp
+    pushq %rbx
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    movq %rdi, %rbx         # node
+    movq %rsi, %r12         # target
+    movq %rdx, %r13         # depth
+    xorq %r14, %r14         # i = 0
+.Lcyc_loop:
+    movq 48(%rbx), %rax     # node->length
+    cmpq %rax, %r14
+    jge .Lcyc_no
+    movq 64(%rbx), %rcx     # node->items
+    movq %r14, %rdx
+    shlq $4, %rdx
+    addq %rdx, %rcx
+    movq 0(%rcx), %rax      # item.tag
+    cmpq $5, %rax
+    jne .Lcyc_next
+    movq 8(%rcx), %rdi      # child list
+    movq %r12, %rsi         # target
+    movq %r13, %rdx
+    addq $1, %rdx           # depth + 1
+    call .Llist_contains
+    testq %rax, %rax
+    jne .Lcyc_found
+.Lcyc_next:
+    addq $1, %r14
+    jmp .Lcyc_loop
+.Lcyc_found:
+    movq $1, %rax
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %rbx
+    popq %rbp
+    ret
+.Lcyc_no:
+    xorq %rax, %rax
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %rbx
+    popq %rbp
+    ret
+.Lcyc_yes:
+    movq $1, %rax
+    ret
+
 .globl jav_rt_list_append
 .type jav_rt_list_append, @function
 # jav_rt_list_append(list=%rdi, bits=%rsi, tag=%rdx)
@@ -427,19 +543,33 @@ jav_rt_list_append:
     movq %rdi, %rbx         # list
     movq %rsi, %r12         # bits
     movq %rdx, %r13         # tag
-    # Cycle guard: reject appending a list directly to itself
+    call .Lchk_list_handle
+    # Cycle guard: reject direct and bounded indirect (depth 64) cycles
     cmpq $5, %r13
     jne .Lapp_nocycle
     cmpq %rbx, %r12
     je .Lapp_cycle_err
+    movq %r12, %rdi
+    call .Lchk_list_handle
+    movq %r12, %rdi
+    movq %rbx, %rsi
+    xorq %rdx, %rdx
+    call .Llist_contains
+    testq %rax, %rax
+    jne .Lapp_cycle_err
 .Lapp_nocycle:
     movq 48(%rbx), %rax     # length
     movq 56(%rbx), %rcx     # capacity
     cmpq %rcx, %rax
     jl .Lapp_store
-    # Grow capacity * 2
+    # Grow capacity * 2 with overflow guard (max 16,777,216 elements)
     movq %rcx, %r14
     addq %rcx, %r14
+    testq %r14, %r14
+    jle .Lalloc_oom
+    movabsq $16777216, %rax
+    cmpq %rax, %r14
+    jg .Lalloc_oom
     movq %r14, %rdi
     shlq $4, %rdi
     call jav_core_alloc
@@ -502,7 +632,10 @@ jav_rt_list_get:
     pushq %rbp
     movq %rsp, %rbp
     pushq %rbx
-    subq $8, %rsp
+    pushq %r12
+    movq %rsi, %r12
+    call .Lchk_list_handle
+    movq %r12, %rsi
     movq 48(%rdi), %rax     # len
     testq %rsi, %rsi
     jge .Llget_chk
@@ -520,7 +653,7 @@ jav_rt_list_get:
     movq %rbx, %rdi
     call jav_rt_retain_val
     movq %rbx, %rax
-    addq $8, %rsp
+    popq %r12
     popq %rbx
     popq %rbp
     ret
@@ -542,12 +675,23 @@ jav_rt_list_set:
     movq %rdi, %rbx         # list
     movq %rdx, %r12         # new bits
     movq %rcx, %r13         # new tag
-    # Cycle guard
+    pushq %rsi
+    call .Lchk_list_handle
+    # Cycle guard: reject direct and bounded indirect (depth 64) cycles
     cmpq $5, %r13
     jne .Llset_nc
     cmpq %rbx, %r12
     je .Lapp_cycle_err
+    movq %r12, %rdi
+    call .Lchk_list_handle
+    movq %r12, %rdi
+    movq %rbx, %rsi
+    xorq %rdx, %rdx
+    call .Llist_contains
+    testq %rax, %rax
+    jne .Lapp_cycle_err
 .Llset_nc:
+    popq %rsi
     movq 48(%rbx), %rax
     testq %rsi, %rsi
     jge .Llset_chk
@@ -578,6 +722,7 @@ jav_rt_list_set:
 .globl jav_rt_list_pop
 .type jav_rt_list_pop, @function
 jav_rt_list_pop:
+    call .Lchk_list_handle
     movq 48(%rdi), %rax
     testq %rax, %rax
     jle .Llpop_empty
@@ -587,6 +732,10 @@ jav_rt_list_pop:
     shlq $4, %rax
     addq %rax, %rcx
     movq 8(%rcx), %rax
+    # Clear popped slot to avoid stale pointers in unused tail
+    xorq %rdx, %rdx
+    movq %rdx, 0(%rcx)
+    movq %rdx, 8(%rcx)
     ret
 .Llpop_empty:
     leaq .Lerr_empty(%rip), %rdi
@@ -596,6 +745,7 @@ jav_rt_list_pop:
 .globl jav_rt_list_clear
 .type jav_rt_list_clear, @function
 jav_rt_list_clear:
+    call .Lchk_list_handle
     pushq %rbp
     movq %rsp, %rbp
     pushq %rbx
@@ -612,6 +762,9 @@ jav_rt_list_clear:
     addq %rdx, %rax
     movq 8(%rax), %rdi
     movq 0(%rax), %rsi
+    xorq %rdx, %rdx
+    movq %rdx, 0(%rax)
+    movq %rdx, 8(%rax)
     call jav_rt_release_val
     addq $1, %r12
     jmp .Llclr_loop
@@ -690,6 +843,11 @@ jav_rt_show_item:
     jmp .Lshow_done
 
 .Lshow_list:
+    movq jav_core_show_depth(%rip), %rax
+    cmpq $64, %rax
+    jge .Lapp_cycle_err
+    addq $1, %rax
+    movq %rax, jav_core_show_depth(%rip)
     pushq %rbx
     pushq %r12
     movq %rdi, %rbx
@@ -748,6 +906,9 @@ jav_rt_show_item:
     syscall
     popq %r12
     popq %rbx
+    movq jav_core_show_depth(%rip), %rax
+    subq $1, %rax
+    movq %rax, jav_core_show_depth(%rip)
     jmp .Lshow_done
 
 .Lshow_i64:
