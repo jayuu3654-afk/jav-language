@@ -36,37 +36,39 @@ def _build_core_asm(tmp_path: Path, name: str, asm_src: str) -> Path:
 
 
 def test_v221_indirect_cycle_rejection_and_dag_allowed(tmp_path: Path) -> None:
-    # 2-node indirect cycle via append: A contains B, then append A to B -> rejected
+    # v2.3.0: indirect cycles are now safely supported, displayed as `[...]`, and collected
     cyc2_src = tmp_path / "cyc2.jav"
     cyc2_src.write_text(
         "let a = []\n"
         "let b = []\n"
         "append with a, b\n"
-        "append with b, a\n",
+        "append with b, a\n"
+        "show a\n",
         encoding="utf-8",
     )
     cyc2_bin = tmp_path / "cyc2_bin"
     compile_to_native(cyc2_src, output_path=cyc2_bin, opt_level=1, runtime_profile="native-core")
     p2 = subprocess.run([str(cyc2_bin)], capture_output=True, text=True)
-    assert p2.returncode == 1
-    assert "cyclic" in p2.stderr.lower()
+    assert p2.returncode == 0, p2.stderr
+    assert p2.stdout.strip() == "[[[...]]]"
 
-    # 2-node indirect cycle via set: A=[B], B=[0], set B[0] to A -> rejected
+    # 2-node indirect cycle via set
     cyc_set_src = tmp_path / "cyc_set.jav"
     cyc_set_src.write_text(
         "let a = []\n"
         "let b = [0]\n"
         "append with a, b\n"
-        "set b[0] to a\n",
+        "set b[0] to a\n"
+        "show a\n",
         encoding="utf-8",
     )
     cyc_set_bin = tmp_path / "cyc_set_bin"
     compile_to_native(cyc_set_src, output_path=cyc_set_bin, opt_level=1, runtime_profile="native-core")
     ps = subprocess.run([str(cyc_set_bin)], capture_output=True, text=True)
-    assert ps.returncode == 1
-    assert "cyclic" in ps.stderr.lower()
+    assert ps.returncode == 0, ps.stderr
+    assert ps.stdout.strip() == "[[[...]]]"
 
-    # 3-node indirect cycle: A -> B -> C -> A -> rejected
+    # 3-node indirect cycle: A -> B -> C -> A
     cyc3_src = tmp_path / "cyc3.jav"
     cyc3_src.write_text(
         "let a = []\n"
@@ -74,14 +76,15 @@ def test_v221_indirect_cycle_rejection_and_dag_allowed(tmp_path: Path) -> None:
         "let c = []\n"
         "append with a, b\n"
         "append with b, c\n"
-        "append with c, a\n",
+        "append with c, a\n"
+        "show a\n",
         encoding="utf-8",
     )
     cyc3_bin = tmp_path / "cyc3_bin"
     compile_to_native(cyc3_src, output_path=cyc3_bin, opt_level=1, runtime_profile="native-core")
     p3 = subprocess.run([str(cyc3_bin)], capture_output=True, text=True)
-    assert p3.returncode == 1
-    assert "cyclic" in p3.stderr.lower()
+    assert p3.returncode == 0, p3.stderr
+    assert p3.stdout.strip() == "[[[[...]]]]"
 
     # Legitimate shared non-cyclic DAG MUST succeed and match interpreter/VM
     dag_src = tmp_path / "dag.jav"

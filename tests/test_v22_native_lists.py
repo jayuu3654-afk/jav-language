@@ -103,14 +103,14 @@ def test_v22_freestanding_oob_and_cycle_rejection(tmp_path: Path) -> None:
     assert oob_proc.returncode == 1
     assert "out of bounds" in oob_proc.stderr.lower()
 
-    # Self-cycle guard
+    # Self-cycle is now supported in v2.3.0 with cycle-aware display and cycle GC
     cyc_src = tmp_path / "cyc.jav"
-    cyc_src.write_text("let xs = []\nappend with xs, xs\n", encoding="utf-8")
+    cyc_src.write_text("let xs = []\nappend with xs, xs\nshow xs\n", encoding="utf-8")
     cyc_bin = tmp_path / "cyc_bin"
     compile_to_native(cyc_src, output_path=cyc_bin, opt_level=1, runtime_profile="native-core")
     cyc_proc = subprocess.run([str(cyc_bin)], capture_output=True, text=True)
-    assert cyc_proc.returncode == 1
-    assert "cyclic" in cyc_proc.stderr.lower()
+    assert cyc_proc.returncode == 0, cyc_proc.stderr
+    assert cyc_proc.stdout.strip() == "[[...]]"
 
 
 def test_v22_freestanding_memory_stats_zero_leaks_and_double_free_guard(tmp_path: Path) -> None:

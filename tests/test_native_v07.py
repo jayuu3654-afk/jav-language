@@ -435,7 +435,7 @@ def test_cli_v07_memory_native_and_flags(tmp_path: Path) -> None:
 
     ver = cli("version")
     assert ver.returncode == 0
-    assert "2.2.1" in ver.stdout
+    assert "2.3.0" in ver.stdout
 
     mem = cli("memory", "--native", "--stats", "--leaks", "--objects")
     assert mem.returncode == 0, mem.stderr

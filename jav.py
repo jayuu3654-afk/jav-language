@@ -473,17 +473,27 @@ _COMMAND_HELP: dict[str, str] = {
         "or freestanding native-core allocator statistics globals."
     ),
     "runtime": (
-        "Usage: jav runtime <info | check | doctor | memory | verify>\n"
+        "Usage: jav runtime <info | check | doctor | memory | verify | gc [stats | collect]>\n"
         "Inspect and verify JAV runtime profiles (Linux ABI v9; Android ABI v5).\n"
         "Profiles:\n"
-        "  native-core     Freestanding Linux x86-64 (ZERO gcc/as/ld/libc; single-threaded)\n"
+        "  native-core     Freestanding Linux x86-64 (ZERO gcc/as/ld/libc; trial-deletion cycle GC; single-threaded)\n"
         "  compatibility   Full C11 libjav_rt.a (dicts, cycle GC, exceptions, net, GUI)\n"
         "  extended        Reserved for explicitly declared external system libraries\n"
         "Examples:\n"
         "  jav runtime info\n"
         "  jav runtime doctor\n"
         "  jav runtime memory\n"
+        "  jav runtime gc stats\n"
+        "  jav runtime gc collect\n"
         "  jav runtime verify"
+    ),
+    "gc": (
+        "Usage: jav runtime gc [stats | collect]\n"
+        "Inspect or run the freestanding native-core trial-deletion cycle collector.\n"
+        "  jav runtime gc          Show cycle collector overview & policy\n"
+        "  jav runtime gc stats    Run a self-contained cycle GC demo & report live stats\n"
+        "  jav runtime gc collect  Compile & run a cyclic list graph test, showing reclamation\n"
+        "Note: Single-threaded native-core runtime (Linux ABI v9; ZERO gcc/as/ld/libc)."
     ),
     "packages": (
         "Usage: jav packages (alias: jav list)\n"
@@ -1639,11 +1649,132 @@ def cmd_toolchain(args: list[str]) -> int:
 
 
 def cmd_runtime(args: list[str]) -> int:
-    """Handle `jav runtime info | check | doctor | memory | verify`."""
+    """Handle `jav runtime info | check | doctor | memory | verify | gc [stats | collect]`."""
     sub = args[0] if args else "info"
-    if sub not in ("info", "check", "doctor", "memory", "verify"):
-        print(f"Error: Unknown 'jav runtime' subcommand '{sub}'. Expected: info, check, doctor, memory, verify.", file=sys.stderr)
+    if sub not in ("info", "check", "doctor", "memory", "verify", "gc"):
+        print(
+            f"Error: Unknown 'jav runtime' subcommand '{sub}'. "
+            "Expected: info, check, doctor, memory, verify, gc.",
+            file=sys.stderr,
+        )
         return 1
+    if sub == "gc":
+        gc_sub = args[1] if len(args) > 1 else "info"
+        if gc_sub not in ("info", "stats", "collect"):
+            print(
+                f"Error: Unknown 'jav runtime gc' subcommand '{gc_sub}'. "
+                "Expected: stats, collect.",
+                file=sys.stderr,
+            )
+            return 1
+        if gc_sub == "info":
+            print(f"JAV v{__version__} Freestanding Cycle Collector (native-core, Linux ABI v9)")
+            print("  algorithm:     Bacon-Rajan / trial-deletion (iterative O(1)-stack reachability)")
+            print("  graph tracking: intrusive doubly-linked list (JavGCHeader.gc_prev/gc_next)")
+            print("  states:        1=LIVE, 2=DYING, 3=FRONTIER, 4=REACHABLE, 5=UNREACHABLE")
+            print("  auto trigger:  every 64 releases leaving refcount > 0 (configurable)")
+            print("  API:           jav_core_gc_collect, jav_core_gc_stats, jav_core_gc_enable/disable")
+            print("  display:       cycle-aware stack prints `[...]` (max depth 64)")
+            print("  threading:     single-threaded (atomic refcounting deferred)")
+            return 0
+        import subprocess as _sp
+        import tempfile as _tf
+        from native.runtime_core import build_core_archive as _bca
+        from native.toolchain import assemble_x86_64 as _asm, link_elf64_exec as _lnk
+
+        demo_asm = """
+.text
+.globl main
+main:
+    pushq %rbp
+    movq %rsp, %rbp
+    subq $64, %rsp
+    pushq %rbx
+    pushq %r12
+    # Create unreachable 2-node cycle A <-> B
+    movq $4, %rdi
+    call jav_rt_list_new
+    movq %rax, %rbx
+    movq $4, %rdi
+    call jav_rt_list_new
+    movq %rax, %r12
+    movq %rbx, %rdi
+    movq %r12, %rsi
+    movq $5, %rdx
+    call jav_rt_list_append
+    movq %r12, %rdi
+    movq %rbx, %rsi
+    movq $5, %rdx
+    call jav_rt_list_append
+    # Drop external roots
+    movq %rbx, %rdi
+    call jav_rt_list_release
+    movq %r12, %rdi
+    call jav_rt_list_release
+    # Explicit cycle collection
+    call jav_core_gc_collect
+    leaq -64(%rbp), %rdi
+    call jav_core_gc_stats
+    # Emit: collections, examined, candidates, reachable, cyclic, reclaimed, bytes, live_objects
+    movq -64(%rbp), %rdi
+    movq $2, %rsi
+    call jav_rt_show_item
+    call jav_rt_show_nl
+    movq -56(%rbp), %rdi
+    movq $2, %rsi
+    call jav_rt_show_item
+    call jav_rt_show_nl
+    movq -48(%rbp), %rdi
+    movq $2, %rsi
+    call jav_rt_show_item
+    call jav_rt_show_nl
+    movq -40(%rbp), %rdi
+    movq $2, %rsi
+    call jav_rt_show_item
+    call jav_rt_show_nl
+    movq -32(%rbp), %rdi
+    movq $2, %rsi
+    call jav_rt_show_item
+    call jav_rt_show_nl
+    movq -24(%rbp), %rdi
+    movq $2, %rsi
+    call jav_rt_show_item
+    call jav_rt_show_nl
+    movq -16(%rbp), %rdi
+    movq $2, %rsi
+    call jav_rt_show_item
+    call jav_rt_show_nl
+    movq jav_core_live_objects(%rip), %rdi
+    movq $2, %rsi
+    call jav_rt_show_item
+    call jav_rt_show_nl
+    xorq %rax, %rax
+    popq %r12
+    popq %rbx
+    movq %rbp, %rsp
+    popq %rbp
+    ret
+"""
+        with _tf.TemporaryDirectory(prefix="jav_gc_cli_") as tmp:
+            core_ar, _ = _bca()
+            obj = _asm(demo_asm, filename="gc_cli_demo.s")
+            exe_bytes = _lnk([obj], entry_symbol="_start", archives=[("libjav_core.a", core_ar)])
+            exe = Path(tmp) / "gc_cli_demo"
+            exe.write_bytes(exe_bytes)
+            exe.chmod(0o755)
+            out = _sp.run([str(exe)], capture_output=True, text=True, check=True)
+            vals = out.stdout.strip().splitlines()
+            print(f"JAV v{__version__} native-core cycle GC ({gc_sub}) — self-contained freestanding run:")
+            print(f"  collections:     {vals[0]}")
+            print(f"  examined:        {vals[1]}")
+            print(f"  candidates:      {vals[2]}")
+            print(f"  reachable:       {vals[3]}")
+            print(f"  cyclic found:    {vals[4]}")
+            print(f"  reclaimed objs:  {vals[5]}")
+            print(f"  reclaimed bytes: {vals[6]}")
+            print(f"  live after gc:   {vals[7]}")
+            print("  libc/gcc/as/ld used: NO")
+        return 0
     if sub == "verify":
         import tempfile as _tf
         from native.executable import compile_to_native as _ctn
@@ -1661,14 +1792,14 @@ def cmd_runtime(args: list[str]) -> int:
             print("  libc/gcc/as/ld used: NO")
         return 0
     print(f"JAV v{__version__} Runtime Profiles (Linux ABI v9; Android ABI v5)")
-    print("  native-core:    freestanding x86-64 (mmap/munmap allocator, JavStr, JavList, acyclic policy, ZERO gcc/as/ld/libc)")
+    print("  native-core:    freestanding x86-64 (mmap/munmap allocator, JavStr, JavList, trial-deletion cycle GC, ZERO gcc/as/ld/libc)")
     print("  compatibility:  full C11 libjav_rt.a (dicts, cycle GC, exceptions, closures, net, OpenSSL, SQLite, Qt6, pthreads)")
     print("  extended:       reserved for explicitly declared external system libraries")
     if sub in ("memory", "doctor"):
         print("  native-core memory stats globals: jav_core_alloc_count, jav_core_free_count,")
         print("                                    jav_core_live_objects, jav_core_live_bytes, jav_core_peak_bytes")
         print("  freed-address guard: bounded 64-slot ring buffer (not universal; reuse can alias stale ptrs).")
-        print("  cyclic list policy:  direct and bounded indirect (depth 64) cycles rejected (cycle GC deferred).")
+        print("  cycle collector:     Bacon-Rajan trial-deletion GC (direct & indirect cycles collected; `[...]` display).")
         print("  threading model:     single-threaded (atomic refcounting deferred).")
     return 0
 

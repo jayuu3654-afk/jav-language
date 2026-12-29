@@ -2,6 +2,27 @@
 
 All notable changes to the JAV programming language are documented here.
 
+## [2.3.0] - 2026-12-29
+
+**Freestanding Trial-Deletion Cycle Collector & Cyclic List Graphs (`native-core`, Zero GCC/as/ld/libc, Linux ABI v9, Android ABI v5).**
+
+### Added
+- **Freestanding Bacon-Rajan / Trial-Deletion Cycle Collector (`native/runtime_core/jav_core_x86_64.s`)**:
+  - Tracks all live `JavList` objects in an intrusive doubly-linked list (`jav_core_gc_head`) using existing ABI v9 `JavGCHeader.gc_prev` / `gc_next` fields (zero ABI change, zero extra per-object allocations).
+  - Iterative $O(1)$-stack fixed-point reachability propagation (states `1=LIVE`, `2=DYING`, `3=FRONTIER`, `4=REACHABLE`, `5=UNREACHABLE`).
+  - Safe two-pass reclamation: severs unreachable edges, decrements survivor refcounts when an unreachable cycle pointed to a reachable list, releases non-list children (`JavStr`), then unlinks and frees `items` + `JavList` via `jav_core_free`.
+  - Public API: `jav_core_gc_collect`, `jav_core_gc_stats`, `jav_core_gc_enable`, `jav_core_gc_disable`, `jav_core_gc_set_threshold`, `jav_core_root_register`, `jav_core_root_unregister`.
+  - Real `CLOCK_MONOTONIC` duration measurement (`SYS_clock_gettime = 228`).
+  - Auto-collects after `64` non-zero releases (configurable) and on `jav_rt_shutdown()`.
+- **Cyclic List Support & Cycle-Aware Display**:
+  - Removed cycle rejection from `jav_rt_list_append` and `jav_rt_list_set`; direct self-cycles, 2/3/10-node cycles, and mixed reachable/unreachable graphs are now supported and collected.
+  - Added 64-entry `jav_core_show_stack` to print `[...]` on cyclic lists (exact 4-way parity with Interpreter, VM, and compatibility native runtime).
+- **CLI (`jav.py`)**: Added `jav runtime gc`, `jav runtime gc stats`, `jav runtime gc collect`, and `jav help gc`.
+- **Tests & Docs**: `tests/test_v23_cycle_gc.py`, `tests/test_v23_native_graphs.py`, `tests/test_v23_runtime_parity.py`, `docs/runtime-v23.md`.
+
+### Changed
+- Bumped version to **`2.3.0`** (Linux ABI remains **`9`**, Android ABI remains **`5`**).
+
 ## [2.2.1] - 2026-12-28
 
 **Freestanding Runtime Stabilization & Memory Safety (`native-core`, Linux ABI v9, Android ABI v5).**
